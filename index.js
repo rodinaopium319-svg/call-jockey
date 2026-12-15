@@ -8,6 +8,7 @@ import { log } from './logger.js';
 import { TrackQueue } from './queue.js';
 import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
+import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, senderJids } from './access.js';
@@ -590,6 +591,8 @@ async function main() {
 	log.info(`[config] session folder: ${config.authDir}`);
 	log.info(`[config] permissions file: ${config.permsFile} (group admins can command: ${config.adminsCanCommand})`);
 	log.info(`[config] calling: ${callJid()}`);
+	logMemory('startup');
+	startMemoryLog();
 	startQrPage();
 	await start();
 }

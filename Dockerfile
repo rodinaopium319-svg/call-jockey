@@ -18,7 +18,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY index.js dj.js commands.js queue.js config.js logger.js yt.js perms.js access.js audio.js whisper.js ./
+COPY index.js dj.js commands.js queue.js config.js logger.js yt.js perms.js access.js audio.js whisper.js memory.js ./
 COPY media ./media
 
 # The WhatsApp session lives here. Mount a volume at /data so a restart keeps the pairing.
@@ -27,4 +27,4 @@ ENV NODE_ENV=production \
     MEDIA_DIR=/app/media
 RUN mkdir -p /data/auth
 
-CMD ["node", "index.js"]
+CMD ["node", "--max-old-space-size=192", "index.js"]

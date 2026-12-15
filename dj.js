@@ -1,5 +1,6 @@
 import { AudioPlayerStatus, CallStatus, StreamType, createAudioPlayer, createAudioResource, entersState } from 'baileys-voip';
 import { transcode } from './audio.js';
+import { logMemory } from './memory.js';
 import { log } from './logger.js';
 import { callJid } from './config.js';
 import { trackLabel } from './queue.js';
@@ -42,6 +43,7 @@ export class DJ {
 		this.player.on('stateChange', (oldState, newState) => {
 			const track = trackLabel(this.currentTrack);
 			log.info(`[player] ${oldState.status} -> ${newState.status} (${track})`);
+			if (newState.status === AudioPlayerStatus.Idle) this.currentResource = null;
 			if (oldState.status !== AudioPlayerStatus.Idle && newState.status === AudioPlayerStatus.Idle) {
 				// A file finished or was stopped. Let the call that asked for it settle first.
 				setImmediate(() => this.advance());
@@ -111,6 +113,7 @@ export class DJ {
 		call.on('stateChange', (oldState, newState) => {
 			const why = newState.endReason ? ` (${describeEnd(newState.endReason)})` : '';
 			log.info(`[call] ${oldState.status} -> ${newState.status}${why}`);
+			logMemory(`call ${newState.status}`);
 			if (newState.status === CallStatus.Ended) this.onCallEnded(newState.endReason);
 		});
 	}
