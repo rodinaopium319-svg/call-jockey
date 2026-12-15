@@ -113,6 +113,10 @@ async function isAllowed(message) {
 
 const groupCache = new Map();
 
+/** The last group call notice per group, so a command can join the room instead of ringing it. */
+const groupNotices = new Map();
+const NOTICE_TTL_MS = 30 * 60_000;
+
 /** Group metadata, cached for a minute so a burst of commands does not refetch it. */
 async function groupInfo(groupJid) {
 	const hit = groupCache.get(groupJid);
@@ -178,6 +182,13 @@ async function handleMessage(message) {
 		resolveIds,
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
 	};
+	if (inGroup && (command.name === 'play' || command.name === 'yt')) {
+		const notice = groupNotices.get(chatJid);
+		if (notice && Date.now() - notice.at < NOTICE_TTL_MS) {
+			log.info(`[call] a group call is open in ${chatJid}, joining it instead of ringing the group`);
+			await joinLiveGroupCall({ callId: notice.callId, from: chatJid, creator: null, isGroup: true });
+		}
+	}
 	const reply = await runCommand({ command, dj: session.dj, mediaDir: config.mediaDir, prefix: config.prefix, context });
 	if (!config.replyInChat || !reply) return;
 	const sent = await session.sock.sendMessage(message.key.remoteJid, { text: reply }, { quoted: message });
@@ -195,6 +206,7 @@ async function handleMessage(message) {
 async function joinLiveGroupCall(notice) {
 	const engine = session?.calls?.engine;
 	const manager = session?.calls;
+	if (session?.dj?.answered && session.dj.targetJid === notice.from) return session.dj.call;
 	if (!engine?.acceptGroupInvite || !engine?.accept || typeof manager?.track !== 'function') {
 		log.warn('[call] this baileys-voip build exposes no way to join a live group call');
 		await sendChat('مقدرش أدخل دردشة صوتية شغالة. baileys-voip مش بيسمح بكده.');
@@ -353,6 +365,7 @@ async function start() {
 						log.info('[call] ignoring that notice: not from the owner or a promoted person');
 						return;
 					}
+					groupNotices.set(notice.from, { callId: notice.callId, at: Date.now() });
 					await joinLiveGroupCall(notice);
 				});
 				session.dj = new DJ({
