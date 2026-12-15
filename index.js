@@ -13,7 +13,7 @@ import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { GroupSettings } from './groupSettings.js';
 import { imageToSticker, videoSound, videoToSticker, firstFrame } from './stickers.js';
-import { menuTop, menuRows, menuButtons, sectionBody, sectionButtons, sectionFromReply, sectionRows, sectionText } from './menu.js';
+import { menuTop, menuRows, menuButtons, sectionBody, sectionButtons, sectionFromReply, sectionRows, sectionText, commandFromAction } from './menu.js';
 import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
 import { stickerProbe } from './stickerProbe.js';
 import { runHeavy } from './heavy.js';
@@ -412,19 +412,26 @@ async function maybeMenuReply({ message, chatJid, text, senderIds }) {
 	const response = getInteractiveResponse(message.message);
 	if (response) {
 		if (!(await isAllowed(message))) return true;
-		const action = commandFromAction(response.id);
-		if (action) {
-			rememberMenu(key);
-			await runMenuAction({ chatJid, message, command: action });
-			return true;
+		rememberMenu(key);
+		// Whatever the press was, it must end in a screen: an id the bot cannot read falls back to the
+		// whole menu instead of dying quietly on the way.
+		try {
+			const action = commandFromAction(response.id);
+			if (action) {
+				await runMenuAction({ chatJid, message, command: action });
+				return true;
+			}
+			const section = sectionFromReply(response.id);
+			if (section) {
+				if (section === '0') await runMenuCommand({ chatJid, message, senderIds });
+				else await openMenuSection({ chatJid, message, section });
+				return true;
+			}
+		} catch (error) {
+			log.warn(`[menu] the press "${response.id}" did not open anything: ${error?.message ?? error}`);
 		}
-		const section = sectionFromReply(response.id);
-		if (section) {
-			rememberMenu(key);
-			if (section === '0') await runMenuCommand({ chatJid, message, senderIds });
-			else await openMenuSection({ chatJid, message, section });
-			return true;
-		}
+		await runMenuCommand({ chatJid, message, senderIds });
+		return true;
 	}
 	const pressed = String(text ?? '').trim();
 	if (!/^[0-6]$/.test(pressed) || !menuIsOpen(key)) return false;

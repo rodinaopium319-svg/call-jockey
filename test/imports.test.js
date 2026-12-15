@@ -18,7 +18,7 @@ test('every menu helper index.js calls is imported', async () => {
 		}
 	}
 	const defined = new Set([...source.matchAll(/(?:function|const|let)\s+([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
-	const called = new Set([...source.matchAll(/\b(menu[A-Z]\w*|section[A-Z]\w*)\s*\(/g)].map((m) => m[1]));
+	const called = new Set([...source.matchAll(/\b(menu[A-Z]\w*|section[A-Z]\w*|command[A-Z]\w*)\s*\(/g)].map((m) => m[1]));
 	const missing = [...called].filter((name) => !imported.has(name) && !defined.has(name));
 	assert.deepEqual(missing, [], `index.js calls ${missing.join(', ')} but never imports them`);
 });
