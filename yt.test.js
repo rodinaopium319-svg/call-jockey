@@ -31,3 +31,15 @@ test('a queued link is labelled for the chat', () => {
 	assert.equal(trackLabel({ yt: 'https://youtu.be/x', label: 'YouTube: https://youtu.be/x' }), 'YouTube: https://youtu.be/x');
 	assert.equal(trackLabel(null), 'nothing');
 });
+
+test('a title has to look like what he asked for', async () => {
+	const { scoreTitle, matchWords } = await import('./yt.js');
+	assert.ok(scoreTitle('ريمكس راكور', 'ريمكس راكور | Remix حصري') > 0.9);
+	assert.ok(scoreTitle('وائل جسار كل وعد', 'Wael Jassar - Koul Waad | وائل جسار - كل وعد') > 0.6);
+	assert.ok(scoreTitle('عبدالرحمن محمد دويتو اصاله', 'أصالة & عبدالرحمن محمد - دويتو || Official Video') > 0.6);
+	assert.ok(scoreTitle('ريمكس راكور', 'تامر حسني - يا واحشني') < 0.3);
+	assert.ok(scoreTitle('فيروز نسم علينا الهوا', 'كاظم الساهر - مدرسة الحب') < 0.3);
+	assert.equal(scoreTitle('', 'anything'), 0);
+	assert.equal(scoreTitle('في من على', 'اي حاجة'), 0);
+	assert.ok(matchWords('أغنية الحب').includes('حب'));
+});

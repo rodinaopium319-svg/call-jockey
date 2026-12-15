@@ -4,6 +4,7 @@ import { readFile, stat, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { log } from './logger.js';
+import { normalizeArabic } from './queue.js';
 
 /** Raised when a link or a search cannot be turned into audio. The message is written for the chat. */
 export class StreamError extends Error {}
@@ -58,6 +59,112 @@ export function isYoutubeUrl(value) {
 	}
 	if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
 	return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(url.hostname);
+}
+
+/**
+ * The words the bot compares titles by: no diacritics, no punctuation, no "ال" and friends, and none
+ * of the words that appear in every Arabic title.
+ */
+const TITLE_NOISE = new Set([
+	'في', 'من', 'على', 'علي', 'عن', 'مع', 'يا', 'اللي', 'الي', 'و', 'او', 'الى', 'عشان', 'علشان',
+	'بقى', 'دي', 'ده', 'كده', 'اغنيه', 'اغنية', 'أغنية', 'official', 'video',
+	'lyrics', 'audio', 'clip', 'music', 'hd', 'feat', 'ft', 'the', 'and',
+]);
+
+export function matchWords(text) {
+	return String(text ?? '')
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N}\s]/gu, ' ')
+		.split(/\s+/)
+		.map((word) => normalizeArabic(word))
+		.map((word) => word.replace(/^(وال|بال|كال|فال|لل|ال)/, ''))
+		.filter((word) => word.length > 1 && !TITLE_NOISE.has(word));
+}
+
+/**
+ * How much a returned title looks like what he asked for, from 0 to 1.
+ *
+ * Every word of the search that appears in the title counts, a word that only half-matches counts
+ * less, and the whole search appearing in order is worth a bonus. This is what stops SoundCloud
+ * handing back an unrelated track for the first result it happens to return.
+ */
+export function scoreTitle(query, title) {
+	const wanted = matchWords(query);
+	if (wanted.length === 0) return 0;
+	const have = [...new Set(matchWords(title))];
+	let hits = 0;
+	for (const word of wanted) {
+		if (have.includes(word)) {
+			hits += 1;
+			continue;
+		}
+		if (have.some((candidate) => candidate.includes(word) || word.includes(candidate))) hits += 0.6;
+	}
+	let score = hits / wanted.length;
+	const flatQuery = wanted.join(' ');
+	const flatTitle = matchWords(title).join(' ');
+	if (flatQuery && flatTitle.includes(flatQuery)) score += 0.2;
+	return Math.min(1, Number(score.toFixed(3)));
+}
+
+/** How sure the match has to be before anything is played. */
+export const matchThreshold = () => Number(process.env.MATCH_THRESHOLD || 0.55);
+
+/** Reads a search's results without extracting any media, so a blocked extraction still lists titles. */
+function searchOnce(source, query, limit) {
+	return new Promise((resolve, reject) => {
+		const args = [
+			'--no-warnings',
+			'--quiet',
+			'--no-progress',
+			'--flat-playlist',
+			'--print',
+			'%(title)s\t%(url)s\t%(webpage_url)s',
+			`${source.prefix}${limit}:${query}`,
+		];
+		const child = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+		let out = '';
+		let stderr = '';
+		const timer = setTimeout(() => {
+			child.kill('SIGKILL');
+			reject(new StreamError(`${source.label} took too long to search.`));
+		}, Number(process.env.YT_SEARCH_TIMEOUT_MS || 20_000));
+		child.stdout.on('data', (chunk) => {
+			out = (out + chunk.toString()).slice(-200_000);
+		});
+		child.stderr.on('data', (chunk) => {
+			stderr = (stderr + chunk.toString()).slice(-4000);
+		});
+		child.once('error', (error) => {
+			clearTimeout(timer);
+			reject(new StreamError(`${source.label} search could not run: ${error?.message ?? error}`));
+		});
+		child.once('close', (code) => {
+			clearTimeout(timer);
+			const rows = out.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+				const [title, url, page] = line.split('\t');
+				const link = [url, page].map((value) => String(value ?? '').trim()).find((value) => /^https?:\/\//.test(value));
+				return { title: String(title ?? '').trim(), url: link ?? '' };
+			}).filter((row) => row.title && row.url);
+			if (rows.length === 0) {
+				const why = errorLine(stderr) || lastLine(stderr);
+				reject(new StreamError(plainReason(stderr) ?? (why ? `it said: ${why}` : `${source.label} returned nothing.`)));
+				return;
+			}
+			if (code !== 0) log.warn(`[yt] ${source.label} search exited with ${code} but listed ${rows.length} result(s)`);
+			resolve(rows);
+		});
+	});
+}
+
+/** The best-scoring result for this search, or null when nothing is close enough. */
+async function bestMatch(source, query, { limit = 5, threshold = matchThreshold() } = {}) {
+	const rows = await searchOnce(source, query, limit);
+	const ranked = rows
+		.map((row) => ({ ...row, score: scoreTitle(query, row.title) }))
+		.sort((a, b) => b.score - a.score);
+	for (const row of ranked.slice(0, 3)) log.info(`[yt] ${source.label} "${query}" -> ${row.score} "${row.title}"`);
+	return ranked[0] && ranked[0].score >= threshold ? ranked[0] : null;
 }
 
 const BASE_ARGS = [
@@ -171,26 +278,48 @@ export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'Yo
 
 /** Where to look for a song by name, in the order we try them. */
 export const SEARCH_SOURCES = [
-	{ label: 'YouTube', prefix: 'ytsearch1' },
-	{ label: 'SoundCloud', prefix: 'scsearch1' },
+	{ label: 'YouTube', prefix: 'ytsearch' },
+	{ label: 'SoundCloud', prefix: 'scsearch' },
 ];
 
 /**
- * Turns words into audio, trying each search source in turn.
+ * Turns words into audio: search each source, score what came back, play the best match.
  *
- * Resolves with `{ stream, title, source }`, or throws a StreamError that says what each source said.
+ * A result is only played when it looks like what he asked for. YouTube is tried first, then
+ * SoundCloud, and SoundCloud has to clear the same bar, which is what stops an unrelated track being
+ * played just because it was the first thing the search returned. When nothing clears the bar the
+ * bot says so instead of playing something else.
  */
-export async function openSearchAudio(query, { timeoutMs = 20_000, sources = SEARCH_SOURCES } = {}) {
+export async function openSearchAudio(query, { timeoutMs = 20_000, sources = SEARCH_SOURCES, threshold = matchThreshold() } = {}) {
 	const problems = [];
+	let closest = null;
 	for (const source of sources) {
+		let pick = null;
 		try {
-			return await openYtAudio({ search: `${source.prefix}:${query}` }, { timeoutMs, source: source.label });
+			pick = await bestMatch(source, query, { threshold });
 		} catch (error) {
 			problems.push(`${source.label}: ${error?.message ?? error}`);
 			log.warn(`[yt] ${source.label} search failed for "${query}": ${error?.message ?? error}`);
+			continue;
+		}
+		if (!pick) {
+			log.info(`[yt] ${source.label} had nothing close enough for "${query}"`);
+			continue;
+		}
+		closest = closest ?? { ...pick, source: source.label };
+		try {
+			const audio = await openYtAudio(pick.url, { timeoutMs, source: source.label });
+			log.info(`[yt] playing "${audio.title}" from ${source.label} (match ${pick.score}) for "${query}"`);
+			return { ...audio, score: pick.score };
+		} catch (error) {
+			problems.push(`${source.label}: ${error?.message ?? error}`);
+			log.warn(`[yt] ${source.label} could not play "${pick.title}" (match ${pick.score}): ${error?.message ?? error}`);
 		}
 	}
-	throw new StreamError(problems.join(' · '));
+	if (problems.length > 0) throw new StreamError(problems.join(' · '));
+	throw new StreamError(closest
+		? `مش لاقي "${query}". أقرب حاجة كانت "${closest.title}" على ${closest.source} ومش هي.`
+		: `مش لاقي "${query}".`);
 }
 
 
@@ -248,28 +377,46 @@ function downloadOnce(target, base, timeoutMs) {
 }
 
 /**
- * Downloads a song by name (or a link) as a mono mp3, trying YouTube and then SoundCloud.
+ * Downloads a song by name (or a link) as a mono mp3, using the same match rule as playback.
  *
- * Resolves with `{ path, size, source }`; the caller owns the file and must delete it.
+ * Resolves with `{ path, size, source, title }`; the caller owns the file and must delete it.
  */
-export async function downloadAudio(query, { dir = tmpdir(), timeoutMs = 120_000 } = {}) {
+export async function downloadAudio(query, { dir = tmpdir(), timeoutMs = 120_000, threshold = matchThreshold() } = {}) {
 	const id = randomUUID();
 	const base = path.join(dir, `yt-${id}.%(ext)s`);
 	const out = path.join(dir, `yt-${id}.mp3`);
-	let lastError = null;
+	if (typeof query === 'object' && query?.url) {
+		await downloadOnce(query.url, base, timeoutMs);
+		const info = await stat(out);
+		return { path: out, size: info.size, source: 'YouTube', title: query.title ?? '' };
+	}
+
+	const problems = [];
+	let closest = null;
 	for (const source of SEARCH_SOURCES) {
-		const target = typeof query === 'object' ? query.url : `${source.prefix}:${query}`;
+		let pick = null;
 		try {
-			await downloadOnce(target, base, timeoutMs);
-			const info = await stat(out);
-			log.info(`[yt] downloaded "${query}" from ${source.label}: ${Math.round(info.size / 1024)} KB`);
-			return { path: out, size: info.size, source: source.label };
+			pick = await bestMatch(source, query, { threshold });
 		} catch (error) {
-			lastError = error;
-			log.warn(`[yt] ${source.label} download failed for "${query}": ${error?.message ?? error}`);
+			problems.push(`${source.label}: ${error?.message ?? error}`);
+			log.warn(`[yt] ${source.label} search failed for "${query}": ${error?.message ?? error}`);
+			continue;
+		}
+		if (!pick) continue;
+		closest = closest ?? { ...pick, source: source.label };
+		try {
+			await downloadOnce(pick.url, base, timeoutMs);
+			const info = await stat(out);
+			log.info(`[yt] downloaded "${pick.title}" from ${source.label} (match ${pick.score}): ${Math.round(info.size / 1024)} KB`);
+			return { path: out, size: info.size, source: source.label, title: pick.title };
+		} catch (error) {
+			problems.push(`${source.label}: ${error?.message ?? error}`);
+			log.warn(`[yt] ${source.label} download failed for "${pick.title}" (match ${pick.score}): ${error?.message ?? error}`);
 			await unlink(out).catch(() => {});
-			if (typeof query === 'object') break;
 		}
 	}
-	throw lastError ?? new StreamError('Nothing matched that search.');
+	if (problems.length > 0) throw new StreamError(problems.join(' · '));
+	throw new StreamError(closest
+		? `مش لاقي "${query}". أقرب حاجة كانت "${closest.title}" على ${closest.source} ومش هي.`
+		: `مش لاقي "${query}".`);
 }

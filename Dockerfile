@@ -18,7 +18,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY index.js dj.js commands.js queue.js config.js logger.js yt.js perms.js groupSettings.js access.js stickers.js audio.js whisper.js memory.js ./
+COPY index.js dj.js commands.js queue.js config.js logger.js yt.js perms.js groupSettings.js access.js stickers.js probe.js audio.js whisper.js memory.js ./
 COPY media ./media
 
 # The WhatsApp session lives here. Mount a volume at /data so a restart keeps the pairing.
