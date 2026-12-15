@@ -1078,9 +1078,14 @@ async function handleMessage(message) {
 		resolveIds,
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
 	};
-	// Everything that works on a group is open to the owner and to the people he promoted there,
-	// except the two he kept for himself: the admin list, and promoting or demoting admins.
-	const ownerOnly = new Set(['adminUp', 'adminDown', 'adminList', 'demoteAll']);
+	// The bot's own moderators are the owner's business alone: who is on that list, and who joins it.
+	// A promoted person runs everything else in his own group, WhatsApp admin or not.
+	if (!context.isOwner && (command.name === 'promote' || command.name === 'demote' || command.name === 'adminList')) {
+		log.info(`[cmd] ignoring "${command.name}" from ${sender}: the owner's own tools`);
+		await replyIn(chatJid, message, 'الأمر ده لصاحب البوت بس.');
+		return;
+	}
+	const ownerOnly = new Set(['adminList']);
 	const groupAdminCommands = new Set(['kick', 'adminUp', 'adminDown', 'groupClose', 'groupOpen', 'linksOn', 'linksOff', 'contactsOn', 'contactsOff', 'clearKicked', 'demoteAll', 'adminList']);
 	if (groupAdminCommands.has(command.name)) {
 		if (ownerOnly.has(command.name) && !context.isOwner) {
