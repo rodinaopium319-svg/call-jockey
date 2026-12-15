@@ -27,6 +27,17 @@ const SPOKEN_PAIRS = new Map([
 	['منع الروابط', 'linksOn'],
 	['شغل روابط', 'linksOff'],
 	['فتح روابط', 'linksOff'],
+	['شغل الروابط', 'linksOff'],
+	['فتح الروابط', 'linksOff'],
+	['شغل الينكات', 'linksOff'],
+	['فتح الينكات', 'linksOff'],
+	['شغل اللينكات', 'linksOff'],
+	['فتح اللينكات', 'linksOff'],
+	['الغاء منع الروابط', 'linksOff'],
+	['الغاء منع روابط', 'linksOff'],
+	['بطل منع الروابط', 'linksOff'],
+	['منع اللينكات', 'linksOn'],
+	['منع الينكات', 'linksOn'],
 	['اقفل مانع الروابط', 'linksOff'],
 	['اقفل مانع روابط', 'linksOff'],
 	['منع جهات الاتصال', 'contactsOn'],
@@ -109,6 +120,39 @@ const SPOKEN = new Map([
 	['مسح مطرودين', 'clearKicked'],
 ]);
 
+/** The verbs he uses to turn a group switch on and off, and the nouns he names it with. */
+const SWITCH_ON = new Set(['منع', 'اقفل', 'قفل', 'بطل', 'بلاش']);
+const SWITCH_OFF = new Set(['شغل', 'فتح', 'افتح', 'الغاء', 'الغي', 'شيل', 'وقف']);
+const SWITCH_NOUNS = new Map([
+	['روابط', 'links'],
+	['الروابط', 'links'],
+	['لينكات', 'links'],
+	['اللينكات', 'links'],
+	['ينكات', 'links'],
+	['الينكات', 'links'],
+	['جهات', 'contacts'],
+	['الجهات', 'contacts'],
+	['كونتاكت', 'contacts'],
+	['الكونتاكت', 'contacts'],
+	['اتصال', 'contacts'],
+	['الاتصال', 'contacts'],
+]);
+
+/**
+ * Any way he puts the switch together: «شغل الروابط», «فتح الينكات», «الغاء منع الروابط».
+ * Without this «شغل الروابط» fell through to «شغل» and the bot went looking for a song called الروابط.
+ */
+function settingSwitch(words) {
+	const verb = words[0];
+	const on = SWITCH_ON.has(verb);
+	const off = SWITCH_OFF.has(verb);
+	if (!on && !off) return null;
+	const noun = words.slice(1, 4).map((word) => SWITCH_NOUNS.get(word)).find(Boolean);
+	if (!noun) return null;
+	if (noun === 'links') return on ? 'linksOn' : 'linksOff';
+	return on ? 'contactsOn' : 'contactsOff';
+}
+
 /** Reads a command written the way he writes it: "شغل مرجان مصطفى الجن" or "!play test". */
 export function parseSpokenCommand(text) {
 	const trimmed = String(text ?? '').trim();
@@ -122,6 +166,8 @@ export function parseSpokenCommand(text) {
 		const phrase = SPOKEN_PAIRS.get(words.slice(0, size).join(' '));
 		if (phrase) return { name: phrase, args: parts.slice(size), query: parts.slice(size).join(' ') };
 	}
+	const setting = settingSwitch(words);
+	if (setting) return { name: setting, args: parts.slice(1), query: parts.slice(1).join(' ') };
 	const name = SPOKEN.get(first);
 	if (!name) return null;
 	if (name === 'whisper') {
