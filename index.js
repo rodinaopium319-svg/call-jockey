@@ -18,6 +18,7 @@ import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
 import { stickerProbe } from './stickerProbe.js';
 import { runHeavy } from './heavy.js';
 import { ytProbeState } from './ytProbe.js';
+import { mirrorProbeState } from './mirrorProbe.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
@@ -26,58 +27,8 @@ import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids
 const STICKER_PROBE_PATH = '/__probe_sticker/c4d9a71e5b83f206';
 /** Temporary: answers what YouTube does to this server. Removed once the question is settled. */
 const YT_PROBE_PATH = '/__probe_yt/c4d9a71e5b83f206';
-/**
- * Temporary: takes the cookies file his own account exported, once, then closes for good.
- *
- * The cookies are a long-lived secret, so they never travel through a chat: he opens this link on his
- * own device, picks the file, and it goes straight to the volume. Nothing of its content is logged.
- */
-const COOKIES_UPLOAD_PATH = '/upload-cookies';
-const COOKIES_UPLOAD_TOKEN = '157a935276ddffb79cb05146fced8703';
-const COOKIES_UPLOAD_UNTIL = Date.now() + 60 * 60_000;
-const COOKIES_FILE_PATH = process.env.YTDLP_COOKIES || '/data/cookies.txt';
-let cookiesUploaded = false;
-
-const UPLOAD_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
-<title>كوكيز يوتيوب للبوت</title>
-<style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;line-height:1.7}
-button{padding:.7rem 1.4rem;font-size:1rem}pre{background:#f4f4f4;padding:.8rem;white-space:pre-wrap}</style>
-<h1>ارفع ملف cookies.txt</h1>
-<p>من الإضافة اختار «Export» وطلع ملف <b>cookies.txt</b>، وبعدين اختاره من هنا.</p>
-<input type="file" id="f" accept=".txt,text/plain"><button id="go">ارفع</button>
-<pre id="out"></pre>
-<script>
-document.getElementById('go').onclick = async () => {
-  const file = document.getElementById('f').files[0];
-  const out = document.getElementById('out');
-  if (!file) { out.textContent = 'اختار الملف الأول.'; return; }
-  out.textContent = 'برفع...';
-  try {
-    const text = await file.text();
-    const response = await fetch(location.pathname, { method: 'POST', body: text, headers: { 'content-type': 'text/plain' } });
-    out.textContent = JSON.stringify(await response.json(), null, 2);
-  } catch (error) { out.textContent = 'فشل: ' + error; }
-};
-</script></html>`;
-
-/** Reads a request body, capped so a stray upload cannot fill memory. */
-function readBody(req, limit = 4 * 1024 * 1024) {
-	return new Promise((resolve, reject) => {
-		let size = 0;
-		const chunks = [];
-		req.on('data', (chunk) => {
-			size += chunk.length;
-			if (size > limit) {
-				reject(new Error('too big'));
-				req.destroy();
-				return;
-			}
-			chunks.push(chunk);
-		});
-		req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-		req.on('error', reject);
-	});
-}
+/** Temporary: measures the public YouTube mirrors from this server. */
+const MIRROR_PROBE_PATH = '/__probe_mirror/c4d9a71e5b83f206';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
 const sentIds = new Set();
@@ -1715,38 +1666,10 @@ function startQrPage() {
 			}
 			return;
 		}
-		if ((req.url || '').startsWith(`${COOKIES_UPLOAD_PATH}/`)) {
-			const token = (req.url || '').slice(COOKIES_UPLOAD_PATH.length + 1).split('?')[0];
-			const closed = cookiesUploaded || Date.now() > COOKIES_UPLOAD_UNTIL;
-			if (token !== COOKIES_UPLOAD_TOKEN || closed) {
-				res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
-				res.end(closed ? 'الرابط ده اتقفل.' : 'not found');
-				return;
-			}
-			if (req.method === 'POST') {
-				try {
-					const body = await readBody(req);
-					const lines = body.split('\n').filter((line) => line.trim() && !line.trim().startsWith('#'));
-					if (!body.includes('youtube.com') || lines.length < 3) {
-						res.writeHead(400, { 'content-type': 'application/json' });
-						res.end(JSON.stringify({ ok: false, error: 'الملف ده مش شكله cookies.txt' }));
-						return;
-					}
-					await writeFile(COOKIES_FILE_PATH, body, { mode: 0o600 });
-					cookiesUploaded = true;
-					// Size and line count only: the cookies themselves are never written to the log.
-					log.info(`[cookies] saved ${lines.length} line(s), ${Math.round(body.length / 1024)} KB to ${COOKIES_FILE_PATH}`);
-					res.writeHead(200, { 'content-type': 'application/json' });
-					res.end(JSON.stringify({ ok: true, lines: lines.length }));
-				} catch (error) {
-					log.warn(`[cookies] upload failed: ${error?.message ?? error}`);
-					res.writeHead(500, { 'content-type': 'application/json' });
-					res.end(JSON.stringify({ ok: false, error: String(error?.message ?? error) }));
-				}
-				return;
-			}
-			res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-			res.end(UPLOAD_PAGE);
+		if ((req.url || '').startsWith(MIRROR_PROBE_PATH)) {
+			const state = mirrorProbeState();
+			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+			res.end(JSON.stringify(state));
 			return;
 		}
 		if ((req.url || '').startsWith(YT_PROBE_PATH)) {
