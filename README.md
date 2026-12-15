@@ -152,10 +152,14 @@ All of these are the owner's own tools: a promoted person gets a short refusal, 
 | `اقفل الجروب` / `افتح الجروب` | WhatsApp's own group setting: only admins can send, or everyone can again. |
 | `منع روابط` / `شغل روابط` | Deletes any member's message that carries a link, as it arrives. |
 | `مسح المطرودين` | Forgets everyone the bot removed from this group, so they are allowed back. |
+| `تنزيل جميع الادمن` | Demotes every admin in the group except the bot and the owner, one report per person. The group creator cannot be demoted by anyone; that line says so. |
+| `قائمة المشرفين` | Sends the owner a private message: per group, its invite link, the group's own WhatsApp admins, and the people he promoted for the bot, each as a name and number. In a group it reports that group; in a private chat it covers every group the bot is in, or the one he names. |
 
 How each one is sent:
 
-- `طرد`, `رفع ادمن`, `تنزيل ادمن` are `sock.groupParticipantsUpdate(jid, [person], 'remove' | 'promote' | 'demote')`, which is one `<iq type="set" xmlns="w:g2">` carrying `<remove|promote|demote><participant jid="..."/></...>`. WhatsApp answers per participant: `200` means it worked, `401`/`403` means the bot is not allowed, `404` means that person is not in the group.
+- `رفع ادمن` and `تنزيل ادمن` also work from a private chat, because he is not necessarily a member of the groups the bot is in. A private command has no group of its own, so the bot looks through the groups **it** is in, finds the groups that person is a member of, and acts when exactly one matches. When the person is in several, it answers with the group names in one line and asks him to add `في <اسم الجروب>`. Nothing about this depends on him being in the group; the bot acts on its own membership and its own admin role.
+
+`طرد`, `رفع ادمن`, `تنزيل ادمن` are `sock.groupParticipantsUpdate(jid, [person], 'remove' | 'promote' | 'demote')`, which is one `<iq type="set" xmlns="w:g2">` carrying `<remove|promote|demote><participant jid="..."/></...>`. WhatsApp answers per participant: `200` means it worked, `401`/`403` means the bot is not allowed, `404` means that person is not in the group.
 - `اقفل الجروب` is `sock.groupSettingUpdate(jid, 'announcement')`, and `افتح الجروب` is `'not_announcement'`. This is group-wide: it silences every non-admin, not one person. WhatsApp has no per-member mute; the only per-person tool is removing them.
 - The links blocker deletes with `sock.sendMessage(jid, { delete: key })` where the key is the member's own message. Baileys spots that shape and marks the stanza `edit='8'`, which is WhatsApp's admin revoke of someone else's message. It is deletion, not prevention: the message lands in the chat first and is then removed, leaving "this message was deleted". The owner's own messages, and commands that need a link (`يوت <لينك>`), are left alone.
 - `مسح المطرودين` only clears the list; it does not re-add anyone.
