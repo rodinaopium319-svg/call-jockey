@@ -114,6 +114,7 @@ export const matchThreshold = () => Number(process.env.MATCH_THRESHOLD || 0.55);
 function searchOnce(source, query, limit) {
 	return new Promise((resolve, reject) => {
 		const args = [
+			'--js-runtimes', 'node',
 			'--no-warnings',
 			'--quiet',
 			'--no-progress',
@@ -168,6 +169,9 @@ async function bestMatch(source, query, { limit = 5, threshold = matchThreshold(
 }
 
 const BASE_ARGS = [
+	// YouTube now needs a JavaScript runtime to solve its challenge; Node is already in the image,
+	// and measured from this container it is the difference between no extraction and some.
+	'--js-runtimes', 'node',
 	'--no-playlist',
 	'--no-warnings',
 	'--quiet',

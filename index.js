@@ -13,13 +13,9 @@ import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { GroupSettings } from './groupSettings.js';
 import { imageToSticker, videoToSticker } from './stickers.js';
-import { probeYoutube } from './probe.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
-
-/** The one-off measurement hook's path; it carries its own random key. */
-const PROBE_PATH = '/__probe/7f3c1a94d2b64e0fa8c5';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
 const sentIds = new Set();
@@ -1271,22 +1267,6 @@ function startQrPage() {
 				res.writeHead(500, { 'content-type': 'text/plain' });
 				res.end(`Could not draw the QR: ${error?.message ?? error}`);
 			}
-			return;
-		}
-		if ((req.url || '').startsWith(PROBE_PATH)) {
-			// A one-off measuring hook, so the search and extraction numbers can be taken from inside
-			// the container itself. The path carries its own key; anything else is a 404.
-			if (!(req.url || '').startsWith(`${PROBE_PATH}/`)) {
-				res.writeHead(404, { 'content-type': 'text/plain' });
-				res.end('not here');
-				return;
-			}
-			res.writeHead(202, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-			res.end(JSON.stringify({ started: true, at: new Date().toISOString() }));
-			log.info('[probe] starting the YouTube measurement');
-			probeYoutube()
-				.catch((error) => log.error('[probe] failed:', error?.message ?? error))
-				.finally(() => log.info('[probe] finished'));
 			return;
 		}
 		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });

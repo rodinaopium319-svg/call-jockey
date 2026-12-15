@@ -129,6 +129,23 @@ A private call is answered for the owner only, whatever else someone is promoted
 
 There is no API in `baileys-voip` for WhatsApp's newer joinable "voice chat" room: the package can ring a group (`placeGroupCall`), answer an invitation into a group call, and create or join a call link, but it cannot create or enter a voice-chat room that does not ring.
 
+## YouTube, measured
+
+YouTube search works from this server; extraction mostly does not. Measured from inside the Railway container on 2026-12-15, yt-dlp 2026.12.12, Node v22.24.0, ten searches and five extractions per configuration:
+
+| Configuration | Search | Extraction |
+| --- | --- | --- |
+| yt-dlp defaults | 10/10 | 0/5 |
+| `--js-runtimes node` | 10/10 | 1/5 |
+| node + `player_client=tv` | 10/10 | 0/5 |
+| node + `player_client=mweb` | 10/10 | 0/5 |
+| node + `player_client=web_safari` | 10/10 | 0/5 |
+| node + `player_client=android_vr` | 10/10 | 1/5 |
+| node + `player_client=tv_samsung` | 10/10 | 0/5 |
+| node + `player_client=visionos` | 10/10 | 0/5 |
+
+Ten real audio downloads with the best configuration: **1/10**. The wall is "Sign in to confirm you're not a bot", which is decided by the source IP, not by the client or by a PO token: the PO token provider's own README says a token "does not bypass IP-based login restrictions", and YouTube's search endpoint (which does answer) is a different endpoint from the player one that refuses. So YouTube is tried first and usually falls through to SoundCloud, which is why SoundCloud is still in the search list. The `--js-runtimes node` flag is set anyway: it is needed for YouTube extraction at all, and it is the one setting that produced any extraction.
+
 ## The menu and stickers
 
 `منيو` sends the bot's own menu: a title with the name **عبودي**, one warm line, then every command it knows, followed by a short clip (`media/menu.mp4`, a 320x320 H.264 MP4 sent as a video with `gifPlayback: true`, which is how WhatsApp shows a GIF).
