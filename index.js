@@ -933,6 +933,7 @@ async function runDemoteAllCommand({ chatJid, message }) {
  * line with the counts — nothing about this command is ever written into the group.
  */
 async function runSweepCommand({ chatJid, message }) {
+	const startedAt = Date.now();
 	if (!(await botIsAdmin(chatJid))) return replyIn(chatJid, message, 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.');
 	const meta = await groupInfo(chatJid);
 	const mine = botIds();
@@ -954,22 +955,39 @@ async function runSweepCommand({ chatJid, message }) {
 	let demoted = 0;
 	let removed = 0;
 	const failed = [];
+	// Twenty-five to a request is one stanza instead of five, and the pause between requests is short
+	// enough that a hundred people clear in seconds. When WhatsApp says slow down, the pause doubles
+	// on its own and the batch is tried again rather than dropped.
+	const BATCH = Number(process.env.SWEEP_BATCH || 25);
+	let pause = Number(process.env.SWEEP_PAUSE_MS || 1500);
+	const tooFast = /rate|429|too many|flood|slow/i;
 
 	const run = async (ids, action) => {
 		let ok = 0;
-		for (const chunk of batch(ids, 5)) {
-			try {
-				const results = await session.sock.groupParticipantsUpdate(chatJid, chunk, action);
-				for (const result of results ?? []) {
-					if ((result?.status ?? '200') === '200') ok += 1;
-					else failed.push(result?.jid ?? result?.id ?? '?');
+		for (const chunk of batch(ids, BATCH)) {
+			let results = null;
+			for (let attempt = 1; attempt <= 2 && results === null; attempt += 1) {
+				try {
+					results = await session.sock.groupParticipantsUpdate(chatJid, chunk, action);
+				} catch (error) {
+					const message = String(error?.message ?? error);
+					if (attempt === 1 && tooFast.test(message)) {
+						pause = Math.min(pause * 2, 8000);
+						log.warn(`[sweep] WhatsApp asked to slow down, waiting ${pause} ms before trying again: ${message}`);
+						await delay(pause);
+						continue;
+					}
+					failed.push(...chunk);
+					log.warn(`[sweep] ${action} batch of ${chunk.length} failed in ${chatJid}: ${message}`);
+					results = [];
 				}
-			} catch (error) {
-				failed.push(...chunk);
-				log.warn(`[sweep] ${action} batch of ${chunk.length} failed in ${chatJid}: ${error?.message ?? error}`);
 			}
-			// A short pause keeps the burst under WhatsApp's radar without turning this into minutes.
-			await delay(700);
+			for (const result of results ?? []) {
+				if ((result?.status ?? '200') === '200') ok += 1;
+				else failed.push(result?.jid ?? result?.id ?? '?');
+			}
+			if (results !== null) pause = Math.max(1200, pause - 150);
+			await delay(pause);
 		}
 		return ok;
 	};
@@ -987,7 +1005,7 @@ async function runSweepCommand({ chatJid, message }) {
 		stillFailing = failed.length;
 	}
 
-	log.info(`[sweep] demoted ${demoted}, removed ${removed}, failed ${stillFailing} in ${chatJid}`);
+	log.info(`[sweep] demoted ${demoted}, removed ${removed}, failed ${stillFailing} in ${chatJid} in ${Date.now() - startedAt} ms`);
 	await replyIn(chatJid, message, `خلصت: نزّلت ${demoted} ادمن وطردت ${removed}، وفشل ${stillFailing}.`);
 }
 
