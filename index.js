@@ -36,8 +36,6 @@ const COOKIES_FILE_PATH = process.env.YTDLP_COOKIES || '/data/cookies.txt';
 /** Temporary: runs five real songs through the same path «يوت» uses. */
 const YT_CHECK_PATH = '/__check_yt/f1d803c9b5715e9b9755f3a59b8abede';
 const GROUP_CHECK_PATH = '/__check_group/9c1f4b7a2d8e6305b4f1c7a9e2d8b603';
-const COOKIES_EXPORT_PATH = '/__cookies_export/b7d2c4f19a6e83c05d4712af9e6c3801';
-const COOKIES_IMPORT_PATH = '/__cookies_import/c3a91f6b8d245e70a1f4c9b2d7e30586';
 let cookiesUploaded = false;
 
 const UPLOAD_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
@@ -2090,42 +2088,6 @@ function startQrPage() {
 			const state = await ytCheckState();
 			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
 			res.end(JSON.stringify(state));
-			return;
-		}
-		if ((req.url || '').startsWith(COOKIES_EXPORT_PATH)) {
-			// One service hands the cookies file to the other directly. The bytes never touch a log or a chat.
-			try {
-				const text = await readFile(COOKIES_FILE_PATH, 'utf8');
-				res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
-				res.end(text);
-				log.info(`[cookies] handed the cookies file over (${Math.round(text.length / 1024)} KB), content not logged`);
-			} catch (error) {
-				res.writeHead(404, { 'content-type': 'text/plain' });
-				res.end(`no cookies file: ${error?.code ?? 'error'}`);
-			}
-			return;
-		}
-		if ((req.url || '').startsWith(COOKIES_IMPORT_PATH)) {
-			const from = decodeURIComponent(((req.url || '').split('from=')[1] ?? '').split('&')[0]);
-			if (!/^https:\/\/[a-z0-9.-]+\.up\.railway\.app\//i.test(from)) {
-				res.writeHead(400, { 'content-type': 'application/json' });
-				res.end(JSON.stringify({ ok: false, error: 'from must be a railway service url' }));
-				return;
-			}
-			try {
-				const response = await fetch(from);
-				const text = await response.text();
-				if (!response.ok || text.length < 50) throw new Error(`source answered ${response.status} with ${text.length} bytes`);
-				await mkdir(path.dirname(COOKIES_FILE_PATH), { recursive: true });
-				await writeFile(COOKIES_FILE_PATH, text, { mode: 0o600 });
-				const lines = text.split('\n').filter((line) => line.trim() && !line.trim().startsWith('#')).length;
-				log.info(`[cookies] took ${lines} cookie line(s) from the other service, content not logged`);
-				res.writeHead(200, { 'content-type': 'application/json' });
-				res.end(JSON.stringify({ ok: true, bytes: text.length, lines }));
-			} catch (error) {
-				res.writeHead(502, { 'content-type': 'application/json' });
-				res.end(JSON.stringify({ ok: false, error: String(error?.message ?? error) }));
-			}
 			return;
 		}
 		if ((req.url || '').startsWith(GROUP_CHECK_PATH)) {
