@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdir, unlink } from 'node:fs/promises';
+import { mkdir, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, getInteractiveResponse, useMultiFileAuthState } from 'baileys';
@@ -14,9 +14,13 @@ import { Permissions } from './perms.js';
 import { GroupSettings } from './groupSettings.js';
 import { imageToSticker, videoSound, videoToSticker } from './stickers.js';
 import { menuTop, sectionButtons, sectionFromReply, sectionRows, sectionText } from './menu.js';
+import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
+
+/** The one-off TikTok check's path; it carries its own random key. */
+const TIKTOK_PROBE_PATH = '/__probe_tiktok/9b71e2c4f0a83d56';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
 const sentIds = new Set();
@@ -400,6 +404,37 @@ async function maybeSendSticker({ message, chatJid }) {
 	return true;
 }
 
+/** WhatsApp takes video up to about 16 MB; anything bigger goes as a file instead. */
+const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Sends a TikTok video back into the chat as a file.
+ *
+ * A link in a message is enough; «تيك توك <لينك>» does the same thing on purpose. The video goes as
+ * a playable video message with its own sound, and as a document when it is too big for that.
+ */
+async function sendTiktok({ chatJid, message, url }) {
+	if (!session?.sock || !url) return false;
+	await replyIn(chatJid, message, 'بجيب الفيديو...');
+	try {
+		const file = await downloadTiktok(url);
+		const buffer = await readFile(file.path);
+		await file.cleanup();
+		const caption = file.title ? file.title.slice(0, 120) : '';
+		const content = buffer.length <= MAX_VIDEO_BYTES
+			? { video: buffer, caption, mimetype: 'video/mp4' }
+			: { document: buffer, mimetype: 'video/mp4', fileName: 'tiktok.mp4', caption };
+		const sent = await session.sock.sendMessage(chatJid, content, { quoted: message });
+		rememberSent(sent?.key?.id);
+		log.info(`[tiktok] sent ${Math.round(buffer.length / 1024)} KB as ${buffer.length <= MAX_VIDEO_BYTES ? 'video' : 'document'} in ${chatJid}`);
+		return true;
+	} catch (error) {
+		log.warn(`[tiktok] failed for ${url}: ${error?.message ?? error}`);
+		await replyIn(chatJid, message, error?.message ?? 'مقدرتش أنزّل الفيديو ده.');
+		return true;
+	}
+}
+
 /** Sends a short line in the chat, as a reply to the command when we have one. */
 async function replyIn(chatJid, message, text) {
 	if (!session?.sock || !text) return;
@@ -763,6 +798,8 @@ async function enforceLinksBlocker({ message, chatJid, text }) {
 	if (!groupSettings.linksBlocked(chatJid)) return false;
 	if (message.key.fromMe || isOwnerChat(message)) return false;
 	if (parseSpokenCommand(text) || parseCommand(text, config.prefix)) return false;
+	// A TikTok link from someone allowed to use the bot is a download request, not spam.
+	if (tiktokUrlIn(text) && (await isAllowed(message))) return false;
 	const invite = Boolean(message?.message?.groupInviteMessage);
 	if (!invite && !messageTexts(message).some((value) => LINK_PATTERN.test(value))) return false;
 	const sender = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean)[0] ?? '?';
@@ -788,6 +825,13 @@ async function handleMessage(message) {
 		if (keys.some((key) => pendingWhisper.peek(key)) && (await consumePendingWhisper({ text, message }))) return;
 	}
 	if (await maybeMenuReply({ message, chatJid, text, senderIds: senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean) })) return;
+	if (inGroup || !String(chatJid ?? '').endsWith('@g.us')) {
+		const link = tiktokUrlIn(text);
+		if (link && !message.key.fromMe && (await isAllowed(message))) {
+			log.info(`[tiktok] link from ${sender} in ${inGroup ? chatJid : 'direct'}`);
+			if (await sendTiktok({ chatJid, message, url: link })) return;
+		}
+	}
 	const command = parseSpokenCommand(text) ?? parseCommand(text, config.prefix);
 	if (!command) return;
 	const sender = senderJids(message).map((jid) => numberFromJid(jid)).join('/');
@@ -843,6 +887,15 @@ async function handleMessage(message) {
 		else if (command.name === 'groupClose' || command.name === 'groupOpen') await runGroupSettingCommand({ chatJid, message, command });
 		else if (command.name === 'clearKicked') await runClearKickedCommand({ chatJid, message });
 		else await runLinksCommand({ chatJid, message, command });
+		return;
+	}
+	if (command.name === 'tiktok') {
+		const url = tiktokUrlIn(command.query) ?? tiktokUrlIn(text);
+		if (!url) {
+			await replyIn(chatJid, message, 'ابعت لينك تيك توك مع الأمر.');
+			return;
+		}
+		await sendTiktok({ chatJid, message, url });
 		return;
 	}
 	if (command.name === 'menu') {
@@ -1365,6 +1418,26 @@ function startQrPage() {
 				res.writeHead(500, { 'content-type': 'text/plain' });
 				res.end(`Could not draw the QR: ${error?.message ?? error}`);
 			}
+			return;
+		}
+		if ((req.url || '').startsWith(`${TIKTOK_PROBE_PATH}/`)) {
+			// A one-off check of what TikTok answers this server, measured from the container itself.
+			const results = [];
+			for (const url of [
+				'https://www.tiktok.com/@scout2015/video/6718335390845095173',
+				'https://www.tiktok.com/@tiktok/video/7106594312292453675',
+			]) {
+				try {
+					const file = await downloadTiktok(url, { timeoutMs: 45_000 });
+					results.push({ url, ok: true, kb: Math.round(file.size / 1024), title: file.title });
+					await file.cleanup();
+				} catch (error) {
+					results.push({ url, ok: false, error: String(error?.message ?? error) });
+				}
+			}
+			log.info(`[probe] tiktok ${JSON.stringify(results)}`);
+			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+			res.end(JSON.stringify(results));
 			return;
 		}
 		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
