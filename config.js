@@ -51,6 +51,8 @@ export const config = {
 	autoHangupWhenQueueEmpty: bool(process.env.AUTO_HANGUP_WHEN_QUEUE_EMPTY, true),
 	/** Where the per-group promotions are kept. Sits next to the session, on the volume. */
 	permsFile: process.env.PERMS_FILE || path.join(path.dirname(process.env.AUTH_DIR || path.resolve('auth')), 'permissions.json'),
+	/** Where the per-group switches are kept, next to the promotions. */
+	groupSettingsFile: process.env.GROUP_SETTINGS_FILE || path.join(path.dirname(process.env.AUTH_DIR || path.resolve('auth')), 'groups.json'),
 	/** Let a group's own admins command the bot, without being promoted by the owner. */
 	adminsCanCommand: bool(process.env.ADMINS_CAN_COMMAND, false),
 	/** How long to wait for a group call to become active. */

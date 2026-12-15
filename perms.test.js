@@ -179,3 +179,26 @@ test('a call is answered for the owner anywhere, and for a promoted person only 
 	assert.equal(mayAnswerCall({ perms, isGroup: true, groupJid: group, jids: him, isOwner: false }), false);
 	await rm(dir, { recursive: true, force: true });
 });
+
+test('the group admin words are read the way he types them', async () => {
+	const { parseSpokenCommand } = await import('./commands.js');
+	const cases = [
+		['منع روابط', 'linksOn'],
+		['مانع روابط', 'linksOn'],
+		['شغل روابط', 'linksOff'],
+		['اقفل مانع الروابط', 'linksOff'],
+		['اقفل الجروب', 'groupClose'],
+		['افتح الجروب', 'groupOpen'],
+		['طرد', 'kick'],
+		['اطرد', 'kick'],
+		['رفع ادمن', 'adminUp'],
+		['تنزيل ادمن', 'adminDown'],
+		['شيل ادمن', 'adminDown'],
+	];
+	for (const [text, name] of cases) {
+		assert.equal(parseSpokenCommand(text)?.name, name, text);
+	}
+	// The old meanings still hold: «اقفل» alone stops the music, «كتم» mutes the volume.
+	assert.equal(parseSpokenCommand('اقفل')?.name, 'stop');
+	assert.equal(parseSpokenCommand('كتم')?.name, 'mute');
+});

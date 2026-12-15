@@ -35,12 +35,11 @@ export function whisperText(name, text) {
 
 /** The quoted message a whisper should reply to, taken from the command's own context. */
 export function quotedFrom(message) {
-	const context = message?.extendedTextMessage?.contextInfo
-		?? message?.imageMessage?.contextInfo
-		?? message?.videoMessage?.contextInfo
-		?? message?.documentMessage?.contextInfo
-		?? null;
-	if (!context?.quotedMessage || !context?.stanzaId || !context?.participant) return null;
+	// Any kind of reply can carry a quoted message: text, image, video, sticker, audio, a document.
+	const context = message && typeof message === 'object'
+		? Object.values(message).map((part) => part?.contextInfo).find((info) => info?.quotedMessage && info?.stanzaId && info?.participant)
+		: null;
+	if (!context) return null;
 	return {
 		participant: context.participant,
 		stanzaId: context.stanzaId,

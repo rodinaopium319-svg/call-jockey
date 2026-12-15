@@ -10,6 +10,7 @@ import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
 import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
+import { GroupSettings } from './groupSettings.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
@@ -47,6 +48,9 @@ const pendingWhisper = new PendingWhisper({
 
 /** Promotions, per group, kept on the volume. */
 const perms = new Permissions(config.permsFile);
+
+/** Switches he turns on per group, also kept on the volume. */
+const groupSettings = new GroupSettings(config.groupSettingsFile);
 
 /** The chat the last command came from, so a stream that fails mid-call can report there. */
 let lastChatJid = null;
@@ -242,18 +246,213 @@ function whisperKeysFor(message) {
 	return { keys, dmJid };
 }
 
+/** Sends a short line in the chat, as a reply to the command when we have one. */
+async function replyIn(chatJid, message, text) {
+	if (!session?.sock || !text) return;
+	try {
+		const sent = await session.sock.sendMessage(chatJid, { text }, message ? { quoted: message } : {});
+		rememberSent(sent?.key?.id);
+	} catch (error) {
+		log.warn(`[cmd] could not reply in ${chatJid}: ${error?.message ?? error}`);
+	}
+}
+
+/** The person a group admin command is about: whoever he replied to, then whoever he mentioned. */
+function targetFor({ message, command }) {
+	const quoted = quotedFrom(message.message);
+	if (quoted?.participant) return quoted.participant;
+	const mentioned = message?.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
+	if (mentioned) return mentioned;
+	const number = (command.args ?? []).map((arg) => arg.replace(/[^0-9]/g, '')).find((value) => value.length >= 6);
+	return number ? jidFor(number) : null;
+}
+
+/** True when the bot is an admin in this group right now. */
+async function botIsAdmin(chatJid) {
+	const mine = [session?.sock?.user?.lid, session?.sock?.user?.id]
+		.filter(Boolean)
+		.map((jid) => numberFromJid(jid))
+		.filter(Boolean);
+	if (mine.length === 0) return false;
+	const meta = await groupInfo(chatJid);
+	return (meta?.participants ?? []).some((participant) => {
+		const ids = [numberFromJid(participant?.id ?? ''), numberFromJid(participant?.lid ?? '')].filter(Boolean);
+		return ids.some((id) => mine.includes(id)) && (participant.admin === 'admin' || participant.admin === 'superadmin');
+	});
+}
+
+/** The name to show for someone in a group: the name he goes by there, or his number. */
+async function displayNameIn(chatJid, jid) {
+	const meta = await groupInfo(chatJid);
+	return participantName(meta, [numberFromJid(jid)]) || numberFromJid(jid) || String(jid ?? '');
+}
+
+/** Why WhatsApp refused, in one short line. */
+function adminProblem(error) {
+	const code = String(error?.data ?? error?.output?.statusCode ?? '');
+	if (code === '401' || code === '403') return 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.';
+	if (code === '404') return 'الشخص ده مش في الجروب.';
+	return 'حصلت مشكلة، جرب تاني.';
+}
+
+/** طرد: removes the person he replied to. */
+async function runKickCommand({ chatJid, message, command }) {
+	const target = targetFor({ message, command });
+	if (!target) return replyIn(chatJid, message, 'اعمل رد على رسالة الشخص اللي عايز تطرده، أو اعمل منشن له.');
+	if (!(await botIsAdmin(chatJid))) return replyIn(chatJid, message, 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.');
+	const name = await displayNameIn(chatJid, target);
+	try {
+		const [result] = await session.sock.groupParticipantsUpdate(chatJid, [target], 'remove');
+		if (result?.status && result.status !== '200') {
+			log.warn(`[admin] remove ${target} in ${chatJid} refused with ${result.status}`);
+			return replyIn(chatJid, message, `مقدرتش أطرده: ${adminProblem({ data: result.status })}`);
+		}
+		const kept = new Set([numberFromJid(target)].filter(Boolean));
+		const pn = await pnForLid(target);
+		if (numberFromJid(pn ?? '')) kept.add(numberFromJid(pn));
+		await groupSettings.addKicked(chatJid, [...kept]);
+		log.info(`[admin] removed ${target} from ${chatJid}`);
+		return replyIn(chatJid, message, `تم طرد ${name}، ومش هقبله هنا تاني لو رجع.`);
+	} catch (error) {
+		log.warn(`[admin] could not remove ${target} from ${chatJid}: ${error?.message ?? error}`);
+		return replyIn(chatJid, message, `مقدرتش أطرده: ${adminProblem(error)}`);
+	}
+}
+
+/** رفع ادمن / تنزيل ادمن: WhatsApp's own group admin role. */
+async function runAdminRoleCommand({ chatJid, message, command }) {
+	const target = targetFor({ message, command });
+	if (!target) return replyIn(chatJid, message, 'اعمل رد على رسالة الشخص، أو اعمل منشن له.');
+	if (!(await botIsAdmin(chatJid))) return replyIn(chatJid, message, 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.');
+	const action = command.name === 'adminUp' ? 'promote' : 'demote';
+	const name = await displayNameIn(chatJid, target);
+	try {
+		const [result] = await session.sock.groupParticipantsUpdate(chatJid, [target], action);
+		if (result?.status && result.status !== '200') {
+			log.warn(`[admin] ${action} ${target} in ${chatJid} refused with ${result.status}`);
+			return replyIn(chatJid, message, `مقدرتش: ${adminProblem({ data: result.status })}`);
+		}
+		log.info(`[admin] ${action} ${target} in ${chatJid}`);
+		return replyIn(chatJid, message, action === 'promote' ? `تم: ${name} بقى ادمن.` : `تم: ${name} مبقاش ادمن.`);
+	} catch (error) {
+		log.warn(`[admin] could not ${action} ${target} in ${chatJid}: ${error?.message ?? error}`);
+		return replyIn(chatJid, message, `مقدرتش: ${adminProblem(error)}`);
+	}
+}
+
+/** اقفل الجروب / افتح الجروب: WhatsApp's admins-only setting, the whole group at once. */
+async function runGroupSettingCommand({ chatJid, message, command }) {
+	if (!(await botIsAdmin(chatJid))) return replyIn(chatJid, message, 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.');
+	const close = command.name === 'groupClose';
+	try {
+		await session.sock.groupSettingUpdate(chatJid, close ? 'announcement' : 'not_announcement');
+		log.info(`[admin] ${close ? 'closed' : 'opened'} ${chatJid}`);
+		return replyIn(chatJid, message, close ? 'قفلت الجروب: الادمنز بس اللي يكتبوا.' : 'فتحت الجروب: الكل يقدر يكتب.');
+	} catch (error) {
+		log.warn(`[admin] could not ${close ? 'close' : 'open'} ${chatJid}: ${error?.message ?? error}`);
+		return replyIn(chatJid, message, `مقدرتش: ${adminProblem(error)}`);
+	}
+}
+
+/** Removes someone the owner kicked before, quietly, whenever he turns up again. */
+async function removeAgain(chatJid, participant) {
+	if (!participant) return false;
+	if (!(await botIsAdmin(chatJid))) {
+		log.warn(`[admin] could not remove ${participant} again from ${chatJid}: not an admin`);
+		return false;
+	}
+	try {
+		const [result] = await session.sock.groupParticipantsUpdate(chatJid, [participant], 'remove');
+		const status = result?.status ?? '200';
+		if (status === '200') log.info(`[admin] removed ${participant} again in ${chatJid}: he was kicked before`);
+		else log.warn(`[admin] removing ${participant} again in ${chatJid} refused with ${status}`);
+		return status === '200';
+	} catch (error) {
+		log.warn(`[admin] could not remove ${participant} again from ${chatJid}: ${error?.message ?? error}`);
+		return false;
+	}
+}
+
+/** True when this message comes from someone the bot already removed from this group. */
+async function enforceKicked({ message, chatJid }) {
+	const ids = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
+	if (!ids.some((id) => groupSettings.isKicked(chatJid, id))) return false;
+	await removeAgain(chatJid, message.key.participant ?? jidFor(ids[0]));
+	return true;
+}
+
+/** مسح المطرودين: forgets the kicked list for this group, so they are allowed back. */
+async function runClearKickedCommand({ chatJid, message }) {
+	if (!(await botIsAdmin(chatJid))) return replyIn(chatJid, message, 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.');
+	const cleared = await groupSettings.clearKicked(chatJid);
+	return replyIn(chatJid, message, cleared === 0
+		? 'مفيش مطرودين متسجلين هنا أصلاً.'
+		: `مسحت ${cleared} من المطرودين هنا، بقوا يقدروا يرجعوا.`);
+}
+
+/** منع روابط / شغل روابط. */
+async function runLinksCommand({ chatJid, message, command }) {
+	const on = command.name === 'linksOn';
+	const changed = await groupSettings.setLinksBlocked(chatJid, on);
+	if (!changed) return replyIn(chatJid, message, on ? 'مانع الروابط شغال هنا خلاص.' : 'مانع الروابط مقفول هنا خلاص.');
+	return replyIn(chatJid, message, on
+		? 'منعت الروابط هنا: أي رسالة فيها لينك همسحها.'
+		: 'شغلت الروابط هنا من تاني.');
+}
+
+/** Everywhere a message can carry a link. */
+const LINK_PATTERN = /(https?:\/\/|www\.|wa\.me\/|chat\.whatsapp\.com\/|whatsapp\.com\/channel\/)/i;
+
+function messageTexts(message) {
+	const m = message?.message ?? {};
+	return [
+		m.conversation,
+		m.extendedTextMessage?.text,
+		m.imageMessage?.caption,
+		m.videoMessage?.caption,
+		m.documentMessage?.caption,
+		m.documentMessage?.fileName,
+		m.extendedTextMessage?.contextInfo?.matchedText,
+	].filter((value) => typeof value === 'string' && value.length > 0);
+}
+
+/**
+ * Deletes a member's message that carries a link, when the owner turned the blocker on in this group.
+ *
+ * WhatsApp has no way to hold a message back before delivery, so this is deletion, not prevention:
+ * the message lands, then goes, leaving "this message was deleted". His own messages and commands
+ * that need a link (يوت <لينك>) are left alone. Returns true when a message was deleted.
+ */
+async function enforceLinksBlocker({ message, chatJid, text }) {
+	if (!groupSettings.linksBlocked(chatJid)) return false;
+	if (message.key.fromMe || isOwnerChat(message)) return false;
+	if (parseSpokenCommand(text) || parseCommand(text, config.prefix)) return false;
+	const invite = Boolean(message?.message?.groupInviteMessage);
+	if (!invite && !messageTexts(message).some((value) => LINK_PATTERN.test(value))) return false;
+	const sender = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean)[0] ?? '?';
+	try {
+		await session.sock.sendMessage(chatJid, { delete: message.key });
+		log.info(`[links] deleted a link message from ${sender} in ${chatJid}`);
+	} catch (error) {
+		log.warn(`[links] could not delete a link message from ${sender} in ${chatJid}: ${error?.message ?? error}`);
+	}
+	return true;
+}
+
 async function handleMessage(message) {
 	if (!message?.message || !message.key) return;
 	if (sentIds.has(message.key.id)) return;
+	const chatJid = message.key.remoteJid;
+	const inGroup = String(chatJid ?? '').endsWith('@g.us');
 	const text = extractText(message.message);
-	if (!String(message.key.remoteJid ?? '').endsWith('@g.us')) {
+	if (inGroup && (await enforceKicked({ message, chatJid }))) return;
+	if (inGroup && (await enforceLinksBlocker({ message, chatJid, text }))) return;
+	if (!inGroup) {
 		const { keys } = whisperKeysFor(message);
 		if (keys.some((key) => pendingWhisper.peek(key)) && (await consumePendingWhisper({ text, message }))) return;
 	}
 	const command = parseSpokenCommand(text) ?? parseCommand(text, config.prefix);
 	if (!command) return;
-	const chatJid = message.key.remoteJid;
-	const inGroup = String(chatJid ?? '').endsWith('@g.us');
 	const sender = senderJids(message).map((jid) => numberFromJid(jid)).join('/');
 	if (!(await isAllowed(message))) {
 		log.info(`[cmd] ignoring "${command.name}" from ${sender || chatJid} in ${inGroup ? chatJid : 'direct'}`);
@@ -278,6 +477,24 @@ async function handleMessage(message) {
 		resolveIds,
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
 	};
+	const groupAdminCommands = new Set(['kick', 'adminUp', 'adminDown', 'groupClose', 'groupOpen', 'linksOn', 'linksOff', 'clearKicked']);
+	if (groupAdminCommands.has(command.name)) {
+		if (!context.isOwner) {
+			log.info(`[cmd] ignoring "${command.name}" from ${sender}: the owner's own tools`);
+			await replyIn(chatJid, message, 'الأمر ده لصاحب البوت بس.');
+			return;
+		}
+		if (!inGroup) {
+			await replyIn(chatJid, message, 'الأمر ده جوه الجروب بس.');
+			return;
+		}
+		if (command.name === 'kick') await runKickCommand({ chatJid, message, command });
+		else if (command.name === 'adminUp' || command.name === 'adminDown') await runAdminRoleCommand({ chatJid, message, command });
+		else if (command.name === 'groupClose' || command.name === 'groupOpen') await runGroupSettingCommand({ chatJid, message, command });
+		else if (command.name === 'clearKicked') await runClearKickedCommand({ chatJid, message });
+		else await runLinksCommand({ chatJid, message, command });
+		return;
+	}
 	if (command.name === 'send') {
 		await runSendCommand({ chatJid, query: command.query });
 		return;
@@ -655,6 +872,15 @@ async function start() {
 	sock.ev.on('group-participants.update', async (update) => {
 		const groupJid = update?.id;
 		const action = update?.action;
+		// Someone the owner kicked coming back by any invite link is removed again.
+		if (isGroupJid(groupJid) && action === 'add') {
+			for (const participant of update?.participants ?? []) {
+				const ids = [numberFromJid(participant)].filter(Boolean);
+				const pn = await pnForLid(participant);
+				if (numberFromJid(pn ?? '')) ids.push(numberFromJid(pn));
+				if (ids.some((id) => groupSettings.isKicked(groupJid, id))) await removeAgain(groupJid, participant);
+			}
+		}
 		const touched = (update?.participants ?? [])
 			.map((participant) => (typeof participant === 'string' ? participant : participant?.id ?? participant?.jid))
 			.filter(Boolean);

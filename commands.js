@@ -18,6 +18,21 @@ const SPOKEN_PAIRS = new Map([
 	['علا الصوت', 'louder'],
 	['وطي الصوت', 'quieter'],
 	['وطى الصوت', 'quieter'],
+	['منع روابط', 'linksOn'],
+	['مانع روابط', 'linksOn'],
+	['منع الروابط', 'linksOn'],
+	['شغل روابط', 'linksOff'],
+	['فتح روابط', 'linksOff'],
+	['اقفل مانع الروابط', 'linksOff'],
+	['اقفل مانع روابط', 'linksOff'],
+	['اقفل الجروب', 'groupClose'],
+	['قفل الجروب', 'groupClose'],
+	['افتح الجروب', 'groupOpen'],
+	['فتح الجروب', 'groupOpen'],
+	['رفع ادمن', 'adminUp'],
+	['خليه ادمن', 'adminUp'],
+	['تنزيل ادمن', 'adminDown'],
+	['شيل ادمن', 'adminDown'],
 ]);
 
 /** The words he actually types, with or without the "!". */
@@ -46,6 +61,11 @@ const SPOKEN = new Map([
 	['link', 'link'],
 	['مساعده', 'help'],
 	['help', 'help'],
+	['طرد', 'kick'],
+	['اطرد', 'kick'],
+	['مسح المطرودين', 'clearKicked'],
+	['امسح المطرودين', 'clearKicked'],
+	['مسح مطرودين', 'clearKicked'],
 ]);
 
 /** Reads a command written the way he writes it: "شغل مرجان مصطفى الجن" or "!play test". */
@@ -53,9 +73,14 @@ export function parseSpokenCommand(text) {
 	const trimmed = String(text ?? '').trim();
 	if (!trimmed) return null;
 	const parts = trimmed.split(/\s+/).filter(Boolean);
-	const first = normalizeArabic(parts[0].replace(/^!/, ''));
-	const pair = parts.length > 1 ? SPOKEN_PAIRS.get(`${first} ${normalizeArabic(parts[1])}`) : undefined;
-	if (pair) return { name: pair, args: parts.slice(2), query: parts.slice(2).join(' ') };
+	const words = parts.map((part) => normalizeArabic(part.replace(/^!/, '')));
+	const first = words[0];
+	// Three-word phrases before two: «اقفل مانع الروابط» is not «اقفل».
+	for (const size of [3, 2]) {
+		if (words.length < size) continue;
+		const phrase = SPOKEN_PAIRS.get(words.slice(0, size).join(' '));
+		if (phrase) return { name: phrase, args: parts.slice(size), query: parts.slice(size).join(' ') };
+	}
 	const name = SPOKEN.get(first);
 	if (!name) return null;
 	if (name === 'whisper') {
@@ -82,6 +107,14 @@ export function helpText() {
 		'كتم         - يسكت الصوت والأغنية ماشية',
 		'رفع مشرف @شخص - يديله صلاحية يشغل في الجروب ده',
 		'شيل مشرف @شخص - يشيل الصلاحية منه',
+		'منع روابط    - يمسح أي رسالة فيها لينك في الجروب',
+		'شغل روابط    - يبطّل مسح اللينكات',
+		'اقفل الجروب  - الادمنز بس اللي يكتبوا',
+		'افتح الجروب  - الكل يقدر يكتب تاني',
+		'طرد         - رد على رسالة حد وهو يطرده',
+		'رفع ادمن     - رد على رسالة حد وهو يخليه ادمن',
+		'تنزيل ادمن   - رد على رسالة حد وهو يشيله من الادمنز',
+		'مسح المطرودين - يسمح للمطرودين إنهم يرجعوا',
 	].join('\n');
 }
 

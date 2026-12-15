@@ -129,6 +129,27 @@ A private call is answered for the owner only, whatever else someone is promoted
 
 There is no API in `baileys-voip` for WhatsApp's newer joinable "voice chat" room: the package can ring a group (`placeGroupCall`), answer an invitation into a group call, and create or join a call link, but it cannot create or enter a voice-chat room that does not ring.
 
+## Group admin tools
+
+All of these are the owner's own tools: a promoted person gets a short refusal, everyone else is ignored. The bot must be an **admin** in the group, or WhatsApp refuses the action; the bot says that plainly in one line instead of pretending it worked.
+
+| Command | What it does |
+| --- | --- |
+| `طرد` | Reply to someone's message (or mention them) and send this: the bot removes them from the group. |
+| `رفع ادمن` / `تنزيل ادمن` | Same reply-to-someone shape: makes them a group admin, or takes the admin role away. |
+| `اقفل الجروب` / `افتح الجروب` | WhatsApp's own group setting: only admins can send, or everyone can again. |
+| `منع روابط` / `شغل روابط` | Deletes any member's message that carries a link, as it arrives. |
+| `مسح المطرودين` | Forgets everyone the bot removed from this group, so they are allowed back. |
+
+How each one is sent:
+
+- `طرد`, `رفع ادمن`, `تنزيل ادمن` are `sock.groupParticipantsUpdate(jid, [person], 'remove' | 'promote' | 'demote')`, which is one `<iq type="set" xmlns="w:g2">` carrying `<remove|promote|demote><participant jid="..."/></...>`. WhatsApp answers per participant: `200` means it worked, `401`/`403` means the bot is not allowed, `404` means that person is not in the group.
+- `اقفل الجروب` is `sock.groupSettingUpdate(jid, 'announcement')`, and `افتح الجروب` is `'not_announcement'`. This is group-wide: it silences every non-admin, not one person. WhatsApp has no per-member mute; the only per-person tool is removing them.
+- The links blocker deletes with `sock.sendMessage(jid, { delete: key })` where the key is the member's own message. Baileys spots that shape and marks the stanza `edit='8'`, which is WhatsApp's admin revoke of someone else's message. It is deletion, not prevention: the message lands in the chat first and is then removed, leaving "this message was deleted". The owner's own messages, and commands that need a link (`يوت <لينك>`), are left alone.
+- `مسح المطرودين` only clears the list; it does not re-add anyone.
+
+The links switch and the kicked list are kept per group in `groups.json` next to `permissions.json` on the volume, so they survive a restart. A person the bot removed with `طرد` is remembered: if he rejoins by any invite link, the bot removes him again, on the participant-add event and again if a message from him arrives. One log line each time, nothing posted in the group.
+
 ## Whispers
 
 Reply to someone's message in a group and type `اهمس` on its own, with no text. Typing the words in the group would show them to the whole group, so the bot asks for them privately instead:
@@ -218,6 +239,7 @@ queue.js        the queue, the media folder, Arabic-aware name matching
 yt.js           yt-dlp: links, searches, and the plain-words failure reasons
 audio.js        the FFmpeg chain: loudness normalisation, limiting, PCM out
 whisper.js      group whispers: the quoting proto, the waiting whisper and the failure wording
+groupSettings.js the per-group switches and the kicked list, kept on the volume
 config.js       environment variables
 logger.js       timestamped log lines
 queue.test.js   tests for the queue, the command parser and the Arabic replies
