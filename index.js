@@ -30,31 +30,46 @@ import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids
  */
 const COOKIES_UPLOAD_PATH = '/upload-cookies';
 const COOKIES_UPLOAD_TOKEN = '0be3b92e1d6e7b6d47088408d613560e';
-const COOKIES_UPLOAD_UNTIL = Date.now() + 60 * 60_000;
+const COOKIES_UPLOAD_UNTIL = Date.now() + 6 * 60 * 60_000;
 const COOKIES_FILE_PATH = process.env.YTDLP_COOKIES || '/data/cookies.txt';
 /** Temporary: runs five real songs through the same path «يوت» uses. */
 const YT_CHECK_PATH = '/__check_yt/f1d803c9b5715e9b9755f3a59b8abede';
 let cookiesUploaded = false;
 
 const UPLOAD_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>كوكيز يوتيوب للبوت</title>
-<style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;line-height:1.7}
-button{padding:.7rem 1.4rem;font-size:1rem}pre{background:#f4f4f4;padding:.8rem;white-space:pre-wrap}</style>
-<h1>ارفع ملف cookies.txt</h1>
-<p>من الإضافة اختار «Export» وطلع ملف <b>cookies.txt</b>، وبعدين اختاره من هنا.</p>
-<input type="file" id="f" accept=".txt,text/plain"><button id="go">ارفع</button>
+<style>body{font-family:system-ui,sans-serif;max-width:36rem;margin:2rem auto;padding:0 1rem;line-height:1.7}
+button{padding:.7rem 1.4rem;font-size:1rem;margin-top:.6rem}
+textarea{width:100%;height:10rem;font-family:monospace;font-size:12px}
+pre{background:#f4f4f4;padding:.8rem;white-space:pre-wrap;word-break:break-all}
+h2{font-size:1.05rem;margin-top:2rem}</style>
+<h1>كوكيز يوتيوب للبوت</h1>
+<h2>الطريقة الأولى: اختار الملف</h2>
+<input type="file" id="f" accept=".txt,text/plain"><button id="go">ارفع الملف</button>
+<h2>الطريقة الثانية: الصق النص</h2>
+<p style="margin:.2rem 0 .6rem">لو الإضافة نسخت الكود كنص، الصقه هنا بالكامل.</p>
+<textarea id="t" placeholder="# Netscape HTTP Cookie File"></textarea>
+<button id="save">حفظ النص</button>
 <pre id="out"></pre>
 <script>
-document.getElementById('go').onclick = async () => {
-  const file = document.getElementById('f').files[0];
-  const out = document.getElementById('out');
-  if (!file) { out.textContent = 'اختار الملف الأول.'; return; }
-  out.textContent = 'برفع...';
+const out = document.getElementById('out');
+async function send(text) {
+  out.textContent = 'ببعت...';
   try {
-    const text = await file.text();
     const response = await fetch(location.pathname, { method: 'POST', body: text, headers: { 'content-type': 'text/plain' } });
     out.textContent = JSON.stringify(await response.json(), null, 2);
   } catch (error) { out.textContent = 'فشل: ' + error; }
+}
+document.getElementById('go').onclick = async () => {
+  const file = document.getElementById('f').files[0];
+  if (!file) { out.textContent = 'اختار الملف الأول.'; return; }
+  await send(await file.text());
+};
+document.getElementById('save').onclick = async () => {
+  const text = document.getElementById('t').value;
+  if (!text.trim()) { out.textContent = 'الصق النص الأول.'; return; }
+  await send(text);
 };
 </script></html>`;
 
@@ -1724,18 +1739,24 @@ function startQrPage() {
 			if (req.method === 'POST') {
 				try {
 					const body = await readBody(req);
-					const lines = body.split('\n').filter((line) => line.trim() && !line.trim().startsWith('#'));
-					if (!body.includes('youtube.com') || lines.length < 3) {
+					const lines = body.split('\n').map((line) => line.replace(/\r$/, '')).filter((line) => line.trim() && !line.trim().startsWith('#'));
+					const shaped = lines.filter((line) => line.split('\t').length >= 7);
+					if (!/youtube\.com|google\.com/.test(body) || shaped.length < 3) {
 						res.writeHead(400, { 'content-type': 'application/json' });
-						res.end(JSON.stringify({ ok: false, error: 'الملف ده مش شكله cookies.txt' }));
+						res.end(JSON.stringify({
+							ok: false,
+							error: 'النص ده مش بصيغة cookies.txt (لازم سطور فيها tab ومحتواها 7 أعمدة على الأقل، وفيه كوكيز يوتيوب/جوجل).',
+							lines: lines.length,
+							shaped: shaped.length,
+						}));
 						return;
 					}
 					await writeFile(COOKIES_FILE_PATH, body, { mode: 0o600 });
 					cookiesUploaded = true;
 					// Size and line count only: the cookies themselves are never written to the log.
-					log.info(`[cookies] saved ${lines.length} line(s), ${Math.round(body.length / 1024)} KB to ${COOKIES_FILE_PATH}`);
+					log.info(`[cookies] saved ${shaped.length} cookie line(s), ${Math.round(body.length / 1024)} KB to ${COOKIES_FILE_PATH}`);
 					res.writeHead(200, { 'content-type': 'application/json' });
-					res.end(JSON.stringify({ ok: true, lines: lines.length }));
+					res.end(JSON.stringify({ ok: true, lines: shaped.length }));
 				} catch (error) {
 					log.warn(`[cookies] upload failed: ${error?.message ?? error}`);
 					res.writeHead(500, { 'content-type': 'application/json' });
