@@ -6,9 +6,9 @@ import { log } from './logger.js';
 
 const ffmpegPath = () => process.env.FFMPEG_PATH ?? 'ffmpeg';
 
-/** WhatsApp's sticker box: 512 by 512, and an animated sticker is a few seconds at most. */
+/** WhatsApp's sticker box: 512 by 512. The length limit is being measured, not guessed. */
 export const STICKER_SIZE = 512;
-const MAX_SECONDS = 6;
+const MAX_SECONDS = 30;
 const MAX_BYTES = 900 * 1024;
 
 const ffprobePath = () => process.env.FFPROBE_PATH ?? 'ffprobe';
@@ -170,7 +170,7 @@ export async function videoToSticker(buffer) {
 		'-an',
 		output,
 	];
-	for (const quality of [55, 35, 20]) {
+	for (const quality of [55, 35, 20, 12]) {
 		const sticker = await convert(buffer, build(quality));
 		if (!sticker) return null;
 		if (sticker.length <= MAX_BYTES) return sticker;
@@ -185,7 +185,8 @@ export async function videoToSticker(buffer) {
  * WhatsApp's own limit is 30 seconds, but a sticker is six, and a sound longer than the sticker is
  * refused by the library's duration check: cutting to six keeps the two in step and is faster.
  */
-const SOUND_SECONDS = MAX_SECONDS;
+/** Just under thirty: WhatsApp's own ceiling is 30 s, and a fractional overshoot is refused. */
+const SOUND_SECONDS = 29.5;
 const SOUND_MAX_BYTES = 1000 * 1024;
 
 /**
