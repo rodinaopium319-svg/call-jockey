@@ -405,6 +405,22 @@ async function sendShaped({ chatJid, message, video, body, footer, rows, buttons
 async function runMenuCommand({ chatJid, message, senderIds }) {
 	const startedAt = Date.now();
 	rememberMenu(menuKey(chatJid, senderIds));
+	// In a private chat WhatsApp accepts the interactive shape and then shows nothing, so there the
+	// menu goes out as text that always renders, with the clip as its own message beside it.
+	if (!String(chatJid ?? '').endsWith('@g.us')) {
+		await replyIn(chatJid, message, menuTop());
+		if (session?.sock) {
+			try {
+				const sent = await session.sock.sendMessage(chatJid, { video: { url: MENU_VIDEO }, gifPlayback: true, caption: 'عبودي' }, { quoted: message });
+				rememberSent(sent?.key?.id);
+				log.info(`[menu] sent the clip on its own in the private chat ${chatJid}`);
+			} catch (error) {
+				log.warn(`[menu] the clip did not go out in ${chatJid}: ${error?.message ?? error}`);
+			}
+		}
+		log.info(`[menu] the menu took ${Date.now() - startedAt} ms to go out (private chat, as text)`);
+		return;
+	}
 	const sent = await sendShaped({
 		chatJid,
 		message,
@@ -444,6 +460,12 @@ async function maybeBotGreeting({ message, chatJid, text }) {
 
 /** Opens the section someone asked for, by number or by pressing a button. */
 async function openMenuSection({ chatJid, message, section }) {
+	// Same reason as the menu itself: a private chat gets the section as text, which always shows.
+	if (!String(chatJid ?? '').endsWith('@g.us')) {
+		await replyIn(chatJid, message, sectionText(section));
+		log.info(`[menu] opened section ${section} as text in the private chat ${chatJid}`);
+		return;
+	}
 	const rows = sectionRows(section);
 	if (rows.length > 0) {
 		const sent = await sendShaped({
