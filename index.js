@@ -184,6 +184,42 @@ async function handleMessage(message) {
 	rememberSent(sent?.key?.id);
 }
 
+/**
+ * Tries to enter a group call that is already running (WhatsApp's joinable voice chat).
+ *
+ * `baileys-voip` has no documented call for this: its only group entry points are placing a ringing
+ * group call, which WhatsApp refuses on this account with error 427, and answering a retained group
+ * invitation. This goes through the engine's own invitation path with the id the notice carried, and
+ * says plainly in the chat when WhatsApp will not have it.
+ */
+async function joinLiveGroupCall(notice) {
+	const engine = session?.calls?.engine;
+	const manager = session?.calls;
+	if (!engine?.acceptGroupInvite || !engine?.accept || typeof manager?.track !== 'function') {
+		log.warn('[call] this baileys-voip build exposes no way to join a live group call');
+		await sendChat('مقدرش أدخل دردشة صوتية شغالة. baileys-voip مش بيسمح بكده.');
+		return null;
+	}
+	try {
+		await engine.acceptGroupInvite(notice.callId);
+		log.info(`[call] preaccepted the group call notice ${notice.callId}`);
+	} catch (error) {
+		log.warn(`[call] WhatsApp refused the group invite: ${error?.message ?? error}`);
+	}
+	try {
+		const wire = await engine.accept(notice.callId, false);
+		const call = manager.track(wire, 'outgoing', 'group', {});
+		session.dj?.adopt(call, { kind: 'group', jid: notice.from });
+		log.info(`[call] joined the live group call in ${notice.from}`);
+		await sendChat('دخلت الدردشة الصوتية. ابعت شغل <اسم الأغنية> وأنا هشغلها.');
+		return call;
+	} catch (error) {
+		log.warn(`[call] could not join the live group call: ${error?.message ?? error}`);
+		await sendChat(`حاولت أدخل الدردشة الصوتية ومقدرتش: ${error?.message ?? error}`);
+		return null;
+	}
+}
+
 /** Sends a message to the chat that last asked for something. Used for failures nobody is waiting on. */
 async function sendChat(text) {
 	if (!session?.sock || !text) return;
@@ -307,6 +343,17 @@ async function start() {
 					} catch (error) {
 						log.error('[call] could not answer:', error?.message ?? error);
 					}
+				});
+				session.calls.on('groupCallNotice', async (notice) => {
+					log.info(`[call] group call notice in ${notice.from} from ${notice.creator} (call ${notice.callId})`);
+					const jids = [notice.creator].filter(Boolean);
+					const owner = jids.some((jid) => isOwnerId(jid, ownerLid));
+					const promoted = jids.some((jid) => perms.hasAnywhere(numberFromJid(jid)));
+					if (!owner && !promoted) {
+						log.info('[call] ignoring that notice: not from the owner or a promoted person');
+						return;
+					}
+					await joinLiveGroupCall(notice);
 				});
 				session.dj = new DJ({
 					notify: (text) => sendChat(text),
