@@ -940,6 +940,16 @@ async function runLinksCommand({ chatJid, message, command }) {
 		: 'شغلت الروابط هنا من تاني.');
 }
 
+/** Turns the contact-card blocker on or off in this group, the same way links are handled. */
+async function runContactsCommand({ chatJid, message, command }) {
+	const on = command.name === 'contactsOn';
+	const changed = await groupSettings.setContactsBlocked(chatJid, on);
+	if (!changed) return replyIn(chatJid, message, on ? 'مانع جهات الاتصال شغال هنا خلاص.' : 'مانع جهات الاتصال مقفول هنا خلاص.');
+	return replyIn(chatJid, message, on
+		? 'منعت كروت جهات الاتصال هنا: أي كارت هيتمسح.'
+		: 'شغلت كروت جهات الاتصال هنا من تاني.');
+}
+
 /** Everywhere a message can carry a link. */
 const LINK_PATTERN = /(https?:\/\/|www\.|wa\.me\/|chat\.whatsapp\.com\/|whatsapp\.com\/channel\/)/i;
 
@@ -981,6 +991,30 @@ async function enforceLinksBlocker({ message, chatJid, text }) {
 	return true;
 }
 
+/**
+ * Deletes a contact card posted in a group where contact cards are blocked.
+ *
+ * The same shape as the links blocker: the switch is per group, the owner and the people he promoted
+ * are left alone, and the card is removed with a short warning instead of the message disappearing
+ * with no explanation.
+ */
+async function enforceContactsBlocker({ message, chatJid, text }) {
+	if (!groupSettings.contactsBlocked(chatJid)) return false;
+	if (message.key.fromMe || isOwnerChat(message)) return false;
+	if (parseSpokenCommand(text) || parseCommand(text, config.prefix)) return false;
+	const card = Boolean(message?.message?.contactMessage || message?.message?.contactsArrayMessage);
+	if (!card) return false;
+	const sender = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean)[0] ?? '?';
+	try {
+		await session.sock.sendMessage(chatJid, { delete: message.key });
+		log.info(`[contacts] deleted a contact card from ${sender} in ${chatJid}`);
+	} catch (error) {
+		log.warn(`[contacts] could not delete a contact card from ${sender} in ${chatJid}: ${error?.message ?? error}`);
+	}
+	await replyIn(chatJid, message, 'ممنوع تبعت كارت جهة اتصال هنا.');
+	return true;
+}
+
 async function handleMessage(message) {
 	if (!message?.message || !message.key) return;
 	if (sentIds.has(message.key.id)) return;
@@ -989,6 +1023,7 @@ async function handleMessage(message) {
 	const text = extractText(message.message);
 	if (inGroup && (await enforceKicked({ message, chatJid }))) return;
 	if (inGroup && (await enforceLinksBlocker({ message, chatJid, text }))) return;
+	if (inGroup && (await enforceContactsBlocker({ message, chatJid, text }))) return;
 	if (!inGroup) {
 		const { keys } = whisperKeysFor(message);
 		if (keys.some((key) => pendingWhisper.peek(key)) && (await consumePendingWhisper({ text, message }))) return;
@@ -1040,9 +1075,12 @@ async function handleMessage(message) {
 		resolveIds,
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
 	};
-	const groupAdminCommands = new Set(['kick', 'adminUp', 'adminDown', 'groupClose', 'groupOpen', 'linksOn', 'linksOff', 'clearKicked', 'demoteAll', 'adminList']);
+	// Everything that works on a group is open to the owner and to the people he promoted there,
+	// except the two he kept for himself: the admin list, and promoting or demoting admins.
+	const ownerOnly = new Set(['adminUp', 'adminDown', 'adminList', 'demoteAll']);
+	const groupAdminCommands = new Set(['kick', 'adminUp', 'adminDown', 'groupClose', 'groupOpen', 'linksOn', 'linksOff', 'contactsOn', 'contactsOff', 'clearKicked', 'demoteAll', 'adminList']);
 	if (groupAdminCommands.has(command.name)) {
-		if (!context.isOwner) {
+		if (ownerOnly.has(command.name) && !context.isOwner) {
 			log.info(`[cmd] ignoring "${command.name}" from ${sender}: the owner's own tools`);
 			await replyIn(chatJid, message, 'الأمر ده لصاحب البوت بس.');
 			return;
@@ -1067,6 +1105,7 @@ async function handleMessage(message) {
 		else if (command.name === 'adminUp' || command.name === 'adminDown') await runAdminRoleCommand({ chatJid, message, command });
 		else if (command.name === 'groupClose' || command.name === 'groupOpen') await runGroupSettingCommand({ chatJid, message, command });
 		else if (command.name === 'clearKicked') await runClearKickedCommand({ chatJid, message });
+		else if (command.name === 'contactsOn' || command.name === 'contactsOff') await runContactsCommand({ chatJid, message, command });
 		else await runLinksCommand({ chatJid, message, command });
 		return;
 	}

@@ -5,7 +5,7 @@ import { log } from './logger.js';
 /**
  * The switches the owner turns on per group, kept on the volume.
  *
- * Stored as `{ groups: { "<group jid>": { linksBlocked: true } } }`, so a restart keeps them, the
+ * Stored as `{ groups: { "<group jid>": { linksBlocked: true, contactsBlocked: true } } }`, so a restart keeps them, the
  * same way promotions are kept.
  */
 export class GroupSettings {
@@ -23,6 +23,7 @@ export class GroupSettings {
 				if (!settings || typeof settings !== 'object') continue;
 				const clean = {};
 				if (settings.linksBlocked) clean.linksBlocked = true;
+				if (settings.contactsBlocked) clean.contactsBlocked = true;
 				const kicked = [].concat(settings.kicked ?? []).map((id) => String(id ?? '').trim()).filter(Boolean);
 				if (kicked.length > 0) clean.kicked = kicked;
 				if (Object.keys(clean).length > 0) this.groups.set(String(group), clean);
@@ -63,6 +64,27 @@ export class GroupSettings {
 		else this.groups.set(group, current);
 		await this.save();
 		log.info(`[groups] links blocker ${on ? 'on' : 'off'} in ${group}`);
+		return true;
+	}
+
+	/** True when contact cards are blocked in this group. */
+	contactsBlocked(groupJid) {
+		return Boolean(this.groups.get(String(groupJid ?? ''))?.contactsBlocked);
+	}
+
+	/** Turns the contact-card blocker on or off; returns true when the switch actually moved. */
+	async setContactsBlocked(groupJid, on) {
+		await this.ready;
+		const group = String(groupJid ?? '');
+		if (!group) return false;
+		const current = { ...(this.groups.get(group) ?? {}) };
+		if (Boolean(current.contactsBlocked) === Boolean(on)) return false;
+		if (on) current.contactsBlocked = true;
+		else delete current.contactsBlocked;
+		if (Object.keys(current).length === 0) this.groups.delete(group);
+		else this.groups.set(group, current);
+		await this.save();
+		log.info(`[groups] contacts blocker ${on ? 'on' : 'off'} in ${group}`);
 		return true;
 	}
 
