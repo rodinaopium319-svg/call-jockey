@@ -35,6 +35,7 @@ const COOKIES_UPLOAD_UNTIL = Date.now() + 6 * 60 * 60_000;
 const COOKIES_FILE_PATH = process.env.YTDLP_COOKIES || '/data/cookies.txt';
 /** Temporary: runs five real songs through the same path «يوت» uses. */
 const YT_CHECK_PATH = '/__check_yt/f1d803c9b5715e9b9755f3a59b8abede';
+const GROUP_CHECK_PATH = '/__check_group/9c1f4b7a2d8e6305b4f1c7a9e2d8b603';
 let cookiesUploaded = false;
 
 const UPLOAD_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
@@ -1037,6 +1038,7 @@ async function runSweepCommand({ chatJid, message }) {
 		return numbers.some((number) => mine.includes(number) || owners.includes(number) || askers.includes(number));
 	};
 	const targets = (meta?.participants ?? []).filter((participant) => !keep(participant));
+	log.info(`[sweep] ${chatJid}: WhatsApp returned ${meta?.participants?.length ?? 0} participant(s), keeping ${(meta?.participants?.length ?? 0) - targets.length}, removing ${targets.length}`);
 	if (targets.length === 0) return replyIn(chatJid, message, 'الجروب فاضي أصلاً، مفيش حد أشيله.');
 	// Admins first: they lose admin, they leave, and only then do the ordinary members go.
 	const admins = targets.filter((participant) => participant.admin === 'admin' || participant.admin === 'superadmin');
@@ -1981,6 +1983,44 @@ async function start() {
 }
 
 /**
+ * A temporary read-only look at what WhatsApp actually hands us for a group: how many participants
+ * come back, and how many of them the sweep would keep. Numbers are masked; it is a count, not a dump.
+ */
+async function groupCheckPayload(groupJid) {
+	if (!session?.sock) return { ok: false, error: 'not connected yet' };
+	const startedAt = Date.now();
+	const meta = await session.sock.groupMetadata(groupJid).catch((error) => ({ error: String(error?.message ?? error) }));
+	if (meta?.error) return { ok: false, group: groupJid, error: meta.error };
+	const participants = meta?.participants ?? [];
+	const mine = botIds();
+	const owners = ownerIds();
+	const rows = participants.map((participant) => ({
+		id: numberFromJid(participant?.id ?? ''),
+		lid: numberFromJid(participant?.lid ?? ''),
+		phone: numberFromJid(participant?.phoneNumber ?? ''),
+		admin: participant?.admin ?? null,
+	}));
+	const masked = (number) => (number ? `***${String(number).slice(-3)}` : null);
+	const kept = rows.filter((row) => [row.id, row.lid, row.phone].filter(Boolean).some((number) => mine.includes(number) || owners.includes(number)));
+	return {
+		ok: true,
+		group: groupJid,
+		subject: meta?.subject ?? null,
+		participants: participants.length,
+		withLid: rows.filter((row) => row.lid).length,
+		withPhone: rows.filter((row) => row.phone).length,
+		admins: rows.filter((row) => row.admin === 'admin' || row.admin === 'superadmin').length,
+		botIds: mine.length,
+		ownerIds: owners.length,
+		ownerInGroup: rows.some((row) => owners.includes(row.id) || owners.includes(row.lid) || owners.includes(row.phone)),
+		kept: kept.length,
+		wouldRemove: participants.length - kept.length,
+		ms: Date.now() - startedAt,
+		sample: rows.slice(0, 6).map((row) => ({ id: masked(row.id), lid: masked(row.lid), phone: masked(row.phone), admin: row.admin })),
+	};
+}
+
+/**
  * A tiny page for scanning the pairing QR: open it on a computer and point the
  * phone at the screen. Only started when the host gives us a port to listen on.
  */
@@ -2048,6 +2088,13 @@ function startQrPage() {
 			const state = await ytCheckState();
 			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
 			res.end(JSON.stringify(state));
+			return;
+		}
+		if ((req.url || '').startsWith(GROUP_CHECK_PATH)) {
+			const groupJid = decodeURIComponent(((req.url || '').split('jid=')[1] ?? '').split('&')[0]);
+			const payload = groupJid ? await groupCheckPayload(groupJid) : { ok: false, error: 'pass ?jid=<group jid>' };
+			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+			res.end(JSON.stringify(payload));
 			return;
 		}
 		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
