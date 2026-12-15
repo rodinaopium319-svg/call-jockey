@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat, unlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { log } from './logger.js';
@@ -10,6 +11,15 @@ import { normalizeArabic } from './queue.js';
 export class StreamError extends Error {}
 
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp';
+
+/**
+ * The cookies his own account gave, once the file is on the volume.
+ *
+ * Without them YouTube treats this server as a bot and refuses every music video; with them it
+ * answers as it would to him. Read on every call, so the file can arrive without a restart.
+ */
+const COOKIES_FILE = process.env.YTDLP_COOKIES || '/data/cookies.txt';
+const cookieArgs = () => (existsSync(COOKIES_FILE) ? ['--cookies', COOKIES_FILE] : []);
 const START_TIMEOUT_MS = Number(process.env.YT_START_TIMEOUT_MS || 25_000);
 
 /** YouTube's own failure wording, turned into something a person can act on. */
@@ -114,6 +124,7 @@ export const matchThreshold = () => Number(process.env.MATCH_THRESHOLD || 0.55);
 function searchOnce(source, query, limit) {
 	return new Promise((resolve, reject) => {
 		const args = [
+			...cookieArgs(),
 			'--js-runtimes', 'node',
 			'--no-warnings',
 			'--quiet',
@@ -191,6 +202,7 @@ export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'Yo
 	const titleFile = path.join(tmpdir(), `yt-title-${randomUUID()}.txt`);
 	const request = typeof target === 'string' ? target : String(target?.search ?? '');
 	const args = [
+		...cookieArgs(),
 		...BASE_ARGS,
 		'--print-to-file',
 		'%(title)s',
@@ -334,6 +346,7 @@ export const MAX_AUDIO_BYTES = 16 * 1024 * 1024;
 function downloadOnce(target, base, timeoutMs) {
 	return new Promise((resolve, reject) => {
 		const args = [
+			...cookieArgs(),
 			...BASE_ARGS,
 			'--extract-audio',
 			'--audio-format',

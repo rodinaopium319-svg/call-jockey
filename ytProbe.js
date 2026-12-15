@@ -2,6 +2,9 @@ import { spawn } from 'node:child_process';
 import { log } from './logger.js';
 
 const YTDLP = process.env.YTDLP_PATH || 'yt-dlp';
+import { existsSync } from 'node:fs';
+const COOKIES_FILE = process.env.YTDLP_COOKIES || '/data/cookies.txt';
+const cookieArgs = () => (existsSync(COOKIES_FILE) ? ['--cookies', COOKIES_FILE] : []);
 
 /**
  * Runs yt-dlp from inside the server and reports what YouTube actually answered.
@@ -59,7 +62,7 @@ const SONGS = [
 export async function ytMeasure() {
 	const rows = [];
 	for (const song of SONGS) {
-		const found = await run(['--js-runtimes', 'node', '--no-warnings', '--flat-playlist', '--print', '%(id)s|%(title)s', `ytsearch1:${song}`], 45_000);
+		const found = await run([...cookieArgs(), '--js-runtimes', 'node', '--no-warnings', '--flat-playlist', '--print', '%(id)s|%(title)s', `ytsearch1:${song}`], 45_000);
 		const first = found.out.split('\n').filter(Boolean)[0] ?? '';
 		const [id, title] = first.split('|');
 		if (!id) {
@@ -73,7 +76,7 @@ export async function ytMeasure() {
 		let got = null;
 		let usedClient = null;
 		for (const client of ['default', 'android', 'tv']) {
-			const args = ['--js-runtimes', 'node', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-o', '-'];
+			const args = [...cookieArgs(), '--js-runtimes', 'node', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-o', '-'];
 			if (client !== 'default') args.push('--extractor-args', `youtube:player_client=${client}`);
 			args.push(`https://www.youtube.com/watch?v=${id}`);
 			const attempt = await run(args, 60_000);
