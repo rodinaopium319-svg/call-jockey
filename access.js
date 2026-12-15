@@ -8,10 +8,11 @@ export function senderJids(message) {
 		.filter((jid) => !String(jid).endsWith('@g.us'));
 }
 
-/** True for the owner's own number or LID. */
+/** True for any of the owner's numbers or LIDs. */
 export function isOwnerId(jid, ownerLid = null) {
 	const digits = numberFromJid(jid);
 	if (!digits) return false;
+	if (config.ownerNumbers?.includes(digits)) return true;
 	if (config.ownerNumber && digits === config.ownerNumber) return true;
 	if (config.ownerLids.includes(digits)) return true;
 	if (ownerLid && String(jid) === ownerLid) return true;

@@ -249,7 +249,7 @@ async function isAllowed(message) {
 			return true;
 		}
 		const pn = await pnForLid(jid);
-		if (pn && numberFromJid(pn) === config.ownerNumber) {
+		if (pn && config.ownerNumbers.includes(numberFromJid(pn))) {
 			ownerLid = jid;
 			log.info(`[cmd] owner LID learned from a message: ${jid}`);
 			return true;
@@ -509,7 +509,7 @@ async function maybeBotGreeting({ message, chatJid, text }) {
 	if (!(await isAllowed(message))) return false;
 	const inGroup = String(chatJid ?? '').endsWith('@g.us');
 	const ids = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
-	const owner = ids.some((id) => config.ownerLids.includes(id) || id === config.ownerNumber);
+	const owner = ids.some((id) => config.ownerLids.includes(id) || config.ownerNumbers.includes(id));
 	const promoted = inGroup && ids.some((id) => perms.has(chatJid, id));
 	if (!owner && !promoted) return false;
 	log.info(`[bot] answered «بوت» from ${ids[0] ?? '?'} in ${inGroup ? chatJid : 'direct'}`);
@@ -809,7 +809,21 @@ function botIds() {
 
 /** The owner's numbers, so his own admin role is never touched. */
 function ownerIds() {
-	return [config.ownerNumber, ...config.ownerLids].filter(Boolean);
+	return [...config.ownerNumbers, ...config.ownerLids].filter(Boolean);
+}
+
+/** Every mention on a message, whatever kind of message carried it. */
+function mentionedJids(message) {
+	for (const value of Object.values(message?.message ?? {})) {
+		const mentioned = value?.contextInfo?.mentionedJid;
+		if (Array.isArray(mentioned) && mentioned.length > 0) return mentioned;
+	}
+	return [];
+}
+
+/** The ids of whoever sent this message, as plain digits. */
+function senderIds(message) {
+	return senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
 }
 
 /** Does this participant answer to what he typed: a number, or part of a name? */
@@ -827,10 +841,16 @@ function matchesPerson(participant, target) {
 function targetFor({ message, command }) {
 	const quoted = quotedFrom(message.message);
 	if (quoted?.participant) return quoted.participant;
-	const mentioned = message?.message?.extendedTextMessage?.contextInfo?.mentionedJid?.[0];
+	const mentioned = mentionedJids(message)[0];
 	if (mentioned) return mentioned;
 	const number = (command.args ?? []).map((arg) => arg.replace(/[^0-9]/g, '')).find((value) => value.length >= 6);
 	return number ? jidFor(number) : null;
+}
+
+/** True when the target of an admin command is the person who typed it. */
+function targetsSelf(message, target) {
+	const targetId = numberFromJid(target);
+	return Boolean(targetId) && senderIds(message).includes(targetId);
 }
 
 /** True when the bot is an admin in this group right now. */
@@ -865,6 +885,8 @@ function adminProblem(error) {
 async function runKickCommand({ chatJid, message, command }) {
 	const target = targetFor({ message, command });
 	if (!target) return replyIn(chatJid, message, 'اعمل رد على رسالة الشخص اللي عايز تطرده، أو اعمل منشن له.');
+	if (targetsSelf(message, target)) return replyIn(chatJid, message, 'مش هطرد نفسك. اعمل رد على رسالة حد تاني أو منشن له.');
+	if (ownerIds().includes(numberFromJid(target))) return replyIn(chatJid, message, 'ده رقمك إنت، مش هطرده.');
 	if (!(await botIsAdmin(chatJid))) return replyIn(chatJid, message, 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.');
 	const name = await displayNameIn(chatJid, target);
 	try {
@@ -889,6 +911,7 @@ async function runKickCommand({ chatJid, message, command }) {
 async function runAdminRoleCommand({ chatJid, message, command }) {
 	const target = targetFor({ message, command });
 	if (!target) return replyIn(chatJid, message, 'اعمل رد على رسالة الشخص، أو اعمل منشن له.');
+	if (targetsSelf(message, target)) return replyIn(chatJid, message, 'دي صلاحيتك إنت، مفيش تغيير فيها. حدد شخص تاني.');
 	if (!(await botIsAdmin(chatJid))) return replyIn(chatJid, message, 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.');
 	const action = command.name === 'adminUp' ? 'promote' : 'demote';
 	const name = await displayNameIn(chatJid, target);
@@ -1008,9 +1031,10 @@ async function runSweepCommand({ chatJid, message }) {
 	const meta = await groupInfo(chatJid);
 	const mine = botIds();
 	const owners = ownerIds();
+	const askers = senderIds(message);
 	const keep = (participant) => {
 		const numbers = [participant?.id, participant?.lid, participant?.phoneNumber].map((jid) => numberFromJid(jid ?? '')).filter(Boolean);
-		return numbers.some((number) => mine.includes(number) || owners.includes(number));
+		return numbers.some((number) => mine.includes(number) || owners.includes(number) || askers.includes(number));
 	};
 	const targets = (meta?.participants ?? []).filter((participant) => !keep(participant));
 	if (targets.length === 0) return replyIn(chatJid, message, 'الجروب فاضي أصلاً، مفيش حد أشيله.');

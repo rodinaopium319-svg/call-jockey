@@ -20,7 +20,12 @@ export function numberFromJid(jid) {
 	return digits(String(jid ?? '').split('@')[0].split(':')[0]);
 }
 
-const ownerLids = String(process.env.OWNER_LID || '')
+const ownerNumbers = String(process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || '')
+	.split(',')
+	.map((value) => digits(value))
+	.filter(Boolean);
+
+const ownerLids = String(process.env.OWNER_LIDS || process.env.OWNER_LID || '')
 	.split(',')
 	.map((value) => digits(value))
 	.filter(Boolean);
@@ -35,9 +40,11 @@ export const config = {
 	/** The bot's own number, used once to print the pairing code. */
 	botNumber: digits(process.env.BOT_NUMBER),
 	/** The number the bot calls. Defaults to the owner number. */
-	targetNumber: digits(process.env.TARGET_NUMBER) || digits(process.env.OWNER_NUMBER),
-	/** Only this number can send commands (the bot's own chat with itself also works). */
-	ownerNumber: digits(process.env.OWNER_NUMBER),
+	targetNumber: digits(process.env.TARGET_NUMBER) || ownerNumbers[0] || '',
+	/** Only these numbers can send commands (the bot's own chat with itself also works). */
+	ownerNumber: ownerNumbers[0] || '',
+	/** Every number that counts as the owner: he uses more than one phone. */
+	ownerNumbers,
 	/** Extra ids that also count as the owner: WhatsApp sometimes addresses his chat by LID, not by phone number. */
 	ownerLids,
 	/** The LID to dial, when calls have to go to an id rather than a phone number. */
