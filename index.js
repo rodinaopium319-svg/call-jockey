@@ -19,9 +19,6 @@ import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
 
-/** The one-off TikTok check's path; it carries its own random key. */
-const TIKTOK_PROBE_PATH = '/__probe_tiktok/9b71e2c4f0a83d56';
-
 /** Ids of the replies we sent, so our own text is never read back as a command. */
 const sentIds = new Set();
 const rememberSent = (id) => {
@@ -370,38 +367,82 @@ async function maybeMenuReply({ message, chatJid, text, senderIds }) {
  * Only people who may command the bot get an answer, so a stranger posting a picture in a group is
  * not served, and the bot's own messages are never read back.
  */
-async function maybeSendSticker({ message, chatJid }) {
-	const image = message.message?.imageMessage;
-	const video = message.message?.videoMessage;
-	if (!image && !video) return false;
-	if (message.key.fromMe) return false;
-	if (!(await isAllowed(message))) return false;
-	const size = Number(image?.fileLength ?? video?.fileLength ?? 0);
-	if (size > 24 * 1024 * 1024) {
-		log.info(`[sticker] ignoring a ${Math.round(size / 1024 / 1024)} MB file, too big to convert here`);
-		return false;
-	}
+async function stickerFrom({ chatJid, source, kind, replyTo }) {
 	try {
-		const media = await downloadMediaMessage(message, 'buffer', {}, {
+		const media = await downloadMediaMessage(source, 'buffer', {}, {
 			logger: log,
 			reuploadRequest: session.sock.updateMediaMessage,
 		});
-		const sticker = image ? await imageToSticker(media) : await videoToSticker(media);
+		const sticker = kind === 'image' ? await imageToSticker(media) : await videoToSticker(media);
 		if (!sticker) {
 			log.warn('[sticker] could not make a sticker from that file');
 			return false;
 		}
 		// A moving sticker carries the video's own sound when it has one, which is what WhatsApp
 		// shows with the speaker icon on a sound sticker.
-		const sound = image ? null : await videoSound(media);
+		const sound = kind === 'image' ? null : await videoSound(media);
 		const content = sound ? { sticker, sound } : { sticker };
-		const sent = await session.sock.sendMessage(chatJid, content, { quoted: message });
+		const sent = await session.sock.sendMessage(chatJid, content, { quoted: replyTo });
 		rememberSent(sent?.key?.id);
-		log.info(`[sticker] sent a ${image ? 'still' : 'moving'} sticker (${Math.round(sticker.length / 1024)} KB${sound ? `, sound ${Math.round(sound.length / 1024)} KB` : ', silent'}) to ${chatJid}`);
+		log.info(`[sticker] sent a ${kind === 'image' ? 'still' : 'moving'} sticker (${Math.round(sticker.length / 1024)} KB${sound ? `, sound ${Math.round(sound.length / 1024)} KB` : ', silent'}) to ${chatJid}`);
 	} catch (error) {
 		log.warn(`[sticker] failed: ${error?.message ?? error}`);
 	}
 	return true;
+}
+
+/** The media inside a message: an image, a video, or nothing. */
+function mediaIn(message) {
+	const image = message?.imageMessage;
+	const video = message?.videoMessage;
+	if (image) return { kind: 'image', media: image };
+	if (video) return { kind: 'video', media: video };
+	return null;
+}
+
+/** Answers a photo or a video with a sticker made from it, as it arrives. */
+async function maybeSendSticker({ message, chatJid }) {
+	const found = mediaIn(message.message);
+	if (!found) return false;
+	if (message.key.fromMe) return false;
+	if (!(await isAllowed(message))) return false;
+	const size = Number(found.media?.fileLength ?? 0);
+	if (size > 24 * 1024 * 1024) {
+		log.info(`[sticker] ignoring a ${Math.round(size / 1024 / 1024)} MB file, too big to convert here`);
+		return false;
+	}
+	return stickerFrom({ chatJid, source: message, kind: found.kind, replyTo: message });
+}
+
+/**
+ * «استيكر» as a reply: the sticker is made from the media he replied to, not from a new upload.
+ *
+ * Without a reply it falls back to the media in the command message itself, and if there is none it
+ * says what to do instead of sending nothing.
+ */
+async function runStickerCommand({ chatJid, message }) {
+	const quoted = quotedFrom(message.message);
+	const quotedMedia = quoted ? mediaIn(quoted.message) : null;
+	if (quotedMedia) {
+		const source = {
+			key: {
+				remoteJid: chatJid,
+				id: quoted.stanzaId,
+				participant: quoted.participant,
+				fromMe: false,
+			},
+			message: quoted.message,
+		};
+		log.info(`[sticker] using the ${quotedMedia.kind} he replied to`);
+		await stickerFrom({ chatJid, source, kind: quotedMedia.kind, replyTo: message });
+		return;
+	}
+	const own = mediaIn(message.message);
+	if (own) {
+		await stickerFrom({ chatJid, source: message, kind: own.kind, replyTo: message });
+		return;
+	}
+	await replyIn(chatJid, message, 'اعمل رد على صورة أو فيديو واكتب «استيكر»، أو ابعت الصورة على طول وأنا أحوّلها.');
 }
 
 /** WhatsApp takes video up to about 16 MB; anything bigger goes as a file instead. */
@@ -907,6 +948,10 @@ async function handleMessage(message) {
 			return;
 		}
 		await sendTiktok({ chatJid, message, url });
+		return;
+	}
+	if (command.name === 'sticker') {
+		await runStickerCommand({ chatJid, message });
 		return;
 	}
 	if (command.name === 'menu') {
@@ -1429,26 +1474,6 @@ function startQrPage() {
 				res.writeHead(500, { 'content-type': 'text/plain' });
 				res.end(`Could not draw the QR: ${error?.message ?? error}`);
 			}
-			return;
-		}
-		if ((req.url || '').startsWith(`${TIKTOK_PROBE_PATH}/`)) {
-			// A one-off check of what TikTok answers this server, measured from the container itself.
-			const results = [];
-			for (const url of [
-				'https://www.tiktok.com/@scout2015/video/6718335390845095173',
-				'https://www.tiktok.com/@tiktok/video/7106594312292453675',
-			]) {
-				try {
-					const file = await downloadTiktok(url, { timeoutMs: 45_000 });
-					results.push({ url, ok: true, kb: Math.round(file.size / 1024), title: file.title });
-					await file.cleanup();
-				} catch (error) {
-					results.push({ url, ok: false, error: String(error?.message ?? error) });
-				}
-			}
-			log.info(`[probe] tiktok ${JSON.stringify(results)}`);
-			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-			res.end(JSON.stringify(results));
 			return;
 		}
 		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
