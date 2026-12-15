@@ -15,20 +15,11 @@ import { GroupSettings } from './groupSettings.js';
 import { imageToSticker, videoSound, videoToSticker, firstFrame } from './stickers.js';
 import { menuTop, menuRows, menuButtons, sectionBody, sectionButtons, sectionFromReply, sectionRows, sectionText, commandFromAction } from './menu.js';
 import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
-import { stickerProbe } from './stickerProbe.js';
 import { runHeavy } from './heavy.js';
-import { ytProbeState } from './ytProbe.js';
-import { mirrorProbeState } from './mirrorProbe.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
 
-/** The one-off sticker length check's path; it carries its own random key. */
-const STICKER_PROBE_PATH = '/__probe_sticker/c4d9a71e5b83f206';
-/** Temporary: answers what YouTube does to this server. Removed once the question is settled. */
-const YT_PROBE_PATH = '/__probe_yt/c4d9a71e5b83f206';
-/** Temporary: measures the public YouTube mirrors from this server. */
-const MIRROR_PROBE_PATH = '/__probe_mirror/c4d9a71e5b83f206';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
 const sentIds = new Set();
@@ -1663,34 +1654,6 @@ function startQrPage() {
 			} catch (error) {
 				res.writeHead(500, { 'content-type': 'text/plain' });
 				res.end(`Could not draw the QR: ${error?.message ?? error}`);
-			}
-			return;
-		}
-		if ((req.url || '').startsWith(MIRROR_PROBE_PATH)) {
-			const state = mirrorProbeState();
-			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-			res.end(JSON.stringify(state));
-			return;
-		}
-		if ((req.url || '').startsWith(YT_PROBE_PATH)) {
-			// Starts one round of real downloads from this server and reports what YouTube answered.
-			const state = ytProbeState();
-			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-			res.end(JSON.stringify(state));
-			return;
-		}
-		if ((req.url || '').startsWith(`${STICKER_PROBE_PATH}/`)) {
-			// Measures whether WhatsApp takes a long sticker, by sending one to the owner for real.
-			const ownerJid = config.ownerLids[0] ? `${config.ownerLids[0]}@lid` : config.ownerNumber ? jidFor(config.ownerNumber) : null;
-			try {
-				const results = ownerJid
-					? await stickerProbe({ send: (content) => session.sock.sendMessage(ownerJid, content) })
-					: [{ step: 'send', ok: false, error: 'no owner jid' }];
-				res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-				res.end(JSON.stringify(results));
-			} catch (error) {
-				res.writeHead(500, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-				res.end(JSON.stringify([{ step: 'probe', ok: false, error: String(error?.message ?? error) }]));
 			}
 			return;
 		}
