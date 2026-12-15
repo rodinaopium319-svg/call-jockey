@@ -12,7 +12,7 @@ import { DJ } from './dj.js';
 import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { GroupSettings } from './groupSettings.js';
-import { imageToSticker, videoSound, videoToSticker } from './stickers.js';
+import { imageToSticker, videoSound, videoToSticker, firstFrame } from './stickers.js';
 import { menuTop, menuRows, menuButtons, sectionBody, sectionButtons, sectionFromReply, sectionRows, sectionText } from './menu.js';
 import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
 import { stickerProbe } from './stickerProbe.js';
@@ -450,9 +450,18 @@ async function stickerFrom({ chatJid, source, kind, replyTo }) {
 		});
 		// No EXIF is written into the file: the hand-built block made WhatsApp refuse the sticker
 		// ("failed to display the pack"), and a working sticker matters far more than a pack name.
-		const sticker = kind === 'image' ? await imageToSticker(media) : await videoToSticker(media);
+		let sticker = kind === 'image' ? await imageToSticker(media) : await videoToSticker(media);
+		if (!sticker && kind === 'video') {
+			// A clip that will not fit even at the smallest size still becomes a sticker: its first
+			// frame, held still. Something he can use beats a message that never arrives.
+			log.info('[sticker] the moving sticker would not fit, making a still one from the first frame');
+			const frame = await firstFrame(media);
+			sticker = frame ? await imageToSticker(frame) : null;
+		}
 		if (!sticker) {
+			// Never silence: if nothing could be made, he is told why.
 			log.warn('[sticker] could not make a sticker from that file');
+			await replyIn(chatJid, replyTo, 'الفيديو ده تقيل، مقدرتش أطلع منه استيكر. جرب حاجة أقصر من ٦ ثواني.');
 			return false;
 		}
 		// A moving sticker carries the video's own sound when it has one, which is what WhatsApp

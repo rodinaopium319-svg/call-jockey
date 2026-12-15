@@ -70,6 +70,37 @@ function detectContent(buffer) {
 	});
 }
 
+/** How long the clip runs, so a sticker is cut to a length that fits instead of always thirty. */
+function probeSeconds(buffer) {
+	return new Promise((resolve) => {
+		const dir = path.join(tmpdir(), `dur-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		const input = `${dir}.in`;
+		const child = spawn(ffprobePath(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', input]);
+		let out = '';
+		let done = false;
+		const finish = (value) => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			unlink(input).catch(() => {});
+			resolve(value);
+		};
+		const timer = setTimeout(() => {
+			child.kill('SIGKILL');
+			finish(10);
+		}, 15_000);
+		child.stdout.on('data', (chunk) => {
+			out += chunk.toString();
+		});
+		child.once('error', () => finish(10));
+		child.once('close', () => {
+			const seconds = Number.parseFloat(out.trim());
+			finish(Number.isFinite(seconds) && seconds > 0 ? seconds : 10);
+		});
+		writeFile(input, buffer).catch(() => finish(10));
+	});
+}
+
 /** The picture's own size, so the square it is made into suits its shape. */
 function probeSize(buffer) {
 	return new Promise((resolve) => {
@@ -156,27 +187,56 @@ export async function imageToSticker(buffer) {
  * Quality is tried high first; if the result is over the size WhatsApp accepts, it is made again
  * smaller instead of being sent and rejected.
  */
+/**
+ * The rungs an animated sticker walks down until it fits.
+ *
+ * A sticker is watched for a few seconds, so ten is the target and thirty is not worth the wait:
+ * the old ladder spent its time on a thirty-second encode that a busy clip never fitted, then ran
+ * out of rungs and produced nothing at all.
+ */
+function videoLadder(seconds) {
+	const cap = Math.max(2, Math.min(10, Math.round(seconds)));
+	return [
+		{ fps: 12, seconds: cap, quality: 45 },
+		{ fps: 10, seconds: Math.min(cap, 6), quality: 25 },
+		{ fps: 8, seconds: Math.min(cap, 4), quality: 12 },
+	];
+}
+
 export async function videoToSticker(buffer) {
 	const size = await probeSize(buffer);
 	const content = await detectContent(buffer);
-	const build = (quality) => (input, output) => [
-		'-i', input,
-		'-t', String(MAX_SECONDS),
-		'-vf', `${stickerFilter({ ...size, content })},fps=15`,
-		'-c:v', 'libwebp_anim',
-		'-lossless', '0',
-		'-q:v', String(quality),
-		'-loop', '0',
-		'-an',
-		output,
-	];
-	for (const quality of [55, 35, 20, 12]) {
-		const sticker = await convert(buffer, build(quality));
+	// Length and frame rate come down with the quality: lowering only the quality ran out of rungs
+	// on a busy clip and produced nothing at all, which is worse than a shorter sticker.
+	const ladder = videoLadder(await probeSeconds(buffer));
+	for (const rung of ladder) {
+		const sticker = await convert(buffer, (input, output) => [
+			'-i', input,
+			'-t', String(rung.seconds),
+			'-vf', `${stickerFilter({ ...size, content })},fps=${rung.fps}`,
+			'-c:v', 'libwebp_anim',
+			'-lossless', '0',
+			'-q:v', String(rung.quality),
+			'-loop', '0',
+			'-an',
+			output,
+		]);
 		if (!sticker) return null;
 		if (sticker.length <= MAX_BYTES) return sticker;
-		log.info(`[sticker] ${Math.round(sticker.length / 1024)} KB at quality ${quality} is too big, trying smaller`);
+		log.info(`[sticker] ${Math.round(sticker.length / 1024)} KB at ${rung.seconds}s ${rung.fps}fps quality ${rung.quality} is too big, trying smaller`);
 	}
 	return null;
+}
+
+/** The first frame of a clip as a PNG, so a video that will not fit can still become a sticker. */
+export async function firstFrame(buffer) {
+	return convert(buffer, (input, output) => [
+		'-i', input,
+		'-frames:v', '1',
+		'-f', 'image2',
+		'-c:v', 'png',
+		output,
+	], 'out.png');
 }
 
 /**
@@ -194,14 +254,14 @@ const SOUND_MAX_BYTES = 1000 * 1024;
  *
  * Returns null when the video has no audio, which is the common case for the clips people send.
  */
-export async function videoSound(buffer) {
+export async function videoSound(buffer, maxSeconds = 10) {
 	if (!buffer?.length) return null;
 	let sound = null;
 	try {
 		sound = await convert(buffer, (input, output) => [
 			'-i', input,
 			'-vn',
-			'-t', String(SOUND_SECONDS),
+			'-t', String(Math.min(maxSeconds, SOUND_SECONDS)),
 			'-c:a', 'libopus',
 			'-b:a', '32k',
 			'-ac', '1',
