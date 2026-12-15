@@ -95,7 +95,7 @@ export class Permissions {
 		return removed;
 	}
 
-	/** True when this id was promoted in any group at all. Used for answering a direct call. */
+	/** True when this id was promoted in any group at all. */
 	hasAnywhere(id) {
 		const clean = String(id ?? '').trim();
 		if (!clean) return false;

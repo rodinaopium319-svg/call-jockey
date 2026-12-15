@@ -12,7 +12,7 @@ import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
-import { isAdminIn, isGroupJid, isOwnerId, isPromoted, senderJids } from './access.js';
+import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
 const sentIds = new Set();
@@ -693,15 +693,16 @@ async function start() {
 				session.calls.on('incoming', async (offer) => {
 					const jids = [offer.caller, offer.from].filter(Boolean);
 					const owner = jids.some((jid) => isOwnerId(jid, ownerLid));
-					const promoted = jids.some((jid) => perms.hasAnywhere(numberFromJid(jid)));
-					const who = owner ? ' (owner)' : promoted ? ' (promoted)' : '';
-					log.info(`[call] incoming call from ${offer.from}${offer.isGroup ? ' (group)' : ''}${who}`);
 					const groupJid = offer.groupJid;
-					const promotedHere = Boolean(groupJid) && jids
-						.map((jid) => numberFromJid(jid))
-						.some((id) => perms.has(groupJid, id));
-					if (!owner && !promoted && !promotedHere) {
-						log.info('[call] declining: only the owner and the people he promoted get answered');
+					// A private call is the owner's alone. Everyone else joins the audio through a call
+					// link the bot posts in the group, never by ringing the bot.
+					const allowed = mayAnswerCall({ perms, isGroup: Boolean(offer.isGroup), groupJid, jids, isOwner: owner });
+					const who = owner ? ' (owner)' : allowed ? ' (promoted in that group)' : '';
+					log.info(`[call] incoming call from ${offer.from}${offer.isGroup ? ` (group ${groupJid ?? '?'})` : ' (private)'}${who}`);
+					if (!allowed) {
+						log.info(offer.isGroup
+							? '[call] declining: only the owner and the people he promoted in that group get answered'
+							: '[call] declining: a private call is answered for the owner only');
 						offer.reject().catch((error) => log.warn('[call] could not decline:', error?.message ?? error));
 						return;
 					}

@@ -8,7 +8,7 @@ process.env.OWNER_NUMBER = '201141706613';
 process.env.OWNER_LID = '9501222674466';
 
 const { Permissions } = await import('./perms.js');
-const { isAdminIn, isGroupJid, isOwnerId, isPromoted, senderJids } = await import('./access.js');
+const { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } = await import('./access.js');
 const { parseSpokenCommand, runCommand } = await import('./commands.js');
 
 const GROUP_A = '120363000000000001@g.us';
@@ -158,5 +158,24 @@ test('revoking takes effect on the same running instance, at once', async () => 
 	assert.equal(perms.has(group, '34416445419739'), false);
 	assert.equal(perms.hasAnywhere('34416445419739'), false);
 	assert.equal(perms.has(other, '34416445419739'), false);
+	await rm(dir, { recursive: true, force: true });
+});
+
+test('a call is answered for the owner anywhere, and for a promoted person only in his group', async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'perms-'));
+	const perms = new Permissions(path.join(dir, 'permissions.json'));
+	await perms.ready;
+	const group = '120363414952595957@g.us';
+	const other = '120363435199424835@g.us';
+	await perms.add(group, ['34416445419739']);
+	const him = ['34416445419739@lid'];
+
+	assert.equal(mayAnswerCall({ perms, isGroup: false, groupJid: null, jids: ['9501222674466@lid'], isOwner: true }), true);
+	assert.equal(mayAnswerCall({ perms, isGroup: false, groupJid: null, jids: him, isOwner: false }), false);
+	assert.equal(mayAnswerCall({ perms, isGroup: true, groupJid: group, jids: him, isOwner: false }), true);
+	assert.equal(mayAnswerCall({ perms, isGroup: true, groupJid: other, jids: him, isOwner: false }), false);
+	assert.equal(mayAnswerCall({ perms, isGroup: true, groupJid: null, jids: him, isOwner: false }), false);
+	await perms.remove(group, ['34416445419739']);
+	assert.equal(mayAnswerCall({ perms, isGroup: true, groupJid: group, jids: him, isOwner: false }), false);
 	await rm(dir, { recursive: true, force: true });
 });

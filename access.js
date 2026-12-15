@@ -23,6 +23,19 @@ export function isPromoted(perms, groupJid, jids) {
 	return jids.map((jid) => numberFromJid(jid)).filter(Boolean).some((id) => perms.has(groupJid, id));
 }
 
+/**
+ * Whether the bot answers an incoming call.
+ *
+ * The owner everywhere. Anyone else only in a group where he is promoted at this moment, and only
+ * for a group call: a private call is the owner's alone, so nobody reaches the audio by ringing the
+ * bot instead of tapping the call link it posts in the group.
+ */
+export function mayAnswerCall({ perms, isGroup, groupJid, jids, isOwner }) {
+	if (isOwner) return true;
+	if (!isGroup || !groupJid) return false;
+	return jids.map((jid) => numberFromJid(jid)).filter(Boolean).some((id) => perms.has(groupJid, id));
+}
+
 /** True when the sender is an admin of this group, given the group's participant list. */
 export function isAdminIn(participants, jids) {
 	const admins = (participants ?? [])
