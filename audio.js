@@ -5,16 +5,12 @@ import { log } from './logger.js';
 /**
  * The audio chain every track goes through, in one FFmpeg pass.
  *
- * `loudnorm` brings every track to the same loudness (-16 LUFS), so a quiet recording is no longer
- * quiet at 100%. Its true-peak ceiling is set to -6 dBFS on purpose: that leaves exactly enough
- * headroom for the player's own gain to double the signal at 200% without clipping. Measured on a
- * -30 dBFS test tone and on full-scale pink noise: both come out at about -18 dBFS RMS with peaks
- * between 17% and 45% of full scale, and the first audio arrives within 60 ms of the process
- * starting, so nothing is added at call start.
- *
- * `alimiter` is the safety net behind it, for the odd track whose peaks survive normalisation.
+ * `dynaudnorm` evens out loudness between tracks at a fraction of `loudnorm`'s cost: loudnorm
+ * resamples to 192 kHz internally, which is a lot of CPU on a box that gets a fraction of a vCPU
+ * while it is also feeding a live call. Peaks are normalised to half scale so the player's own gain
+ * can still double the signal at 200% without clipping, and `alimiter` catches what survives.
  */
-export const DEFAULT_FILTER = 'loudnorm=I=-16:TP=-6:LRA=11,alimiter=limit=0.98:level=0';
+export const DEFAULT_FILTER = 'dynaudnorm=f=200:g=9:p=0.5:m=20,alimiter=limit=0.95:attack=5:release=50:level=0';
 
 export const filterChain = () => process.env.AUDIO_FILTER || DEFAULT_FILTER;
 
@@ -49,6 +45,20 @@ export function transcode(input, { filter = filterChain() } = {}) {
 	const output = new PassThrough();
 	let stderr = '';
 
+	// How much PCM actually reaches the call, every 5 seconds. 16 kHz mono s16le is 32 KB a second,
+	// so anything well under that means the source is starving and the call will stutter.
+	let fed = 0;
+	const rate = setInterval(() => {
+		const kb = Math.round(fed / 1024);
+		if (kb < 120) log.warn(`[audio] only ${kb} KB of PCM in the last 5s (need about 160 KB): the source is starving`);
+		else log.info(`[audio] fed ${kb} KB of PCM in the last 5s`);
+		fed = 0;
+	}, 5000);
+	rate.unref();
+	ffmpeg.stdout.on('data', (chunk) => {
+		fed += chunk.length;
+	});
+
 	ffmpeg.stderr.on('data', (chunk) => {
 		stderr = (stderr + chunk.toString()).slice(-2000);
 	});
@@ -76,6 +86,7 @@ export function transcode(input, { filter = filterChain() } = {}) {
 	}
 
 	output.once('close', () => {
+		clearInterval(rate);
 		if (typeof input !== 'string') {
 			input.unpipe(ffmpeg.stdin);
 			input.destroy();

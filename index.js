@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, unlink } from 'node:fs/promises';
 import QRCode from 'qrcode';
 import makeWASocket, { Browsers, DisconnectReason, useMultiFileAuthState } from 'baileys';
 import { createCallManager } from 'baileys-voip';
@@ -10,6 +10,7 @@ import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
 import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
+import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, senderJids } from './access.js';
 
@@ -184,6 +185,10 @@ async function handleMessage(message) {
 		resolveIds,
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
 	};
+	if (command.name === 'send') {
+		await runSendCommand({ chatJid, query: command.query });
+		return;
+	}
 	if (command.name === 'whisper') {
 		await runWhisperCommand({
 			chatJid,
@@ -328,6 +333,52 @@ async function sendDm(text) {
 		rememberSent(sent?.key?.id);
 	} catch (error) {
 		log.warn(`[chat] could not send a private line: ${error?.message ?? error}`);
+	}
+}
+
+/**
+ * Downloads a song and sends it back as a playable audio file.
+ *
+ * The file is deleted whatever happens, so repeated requests cannot fill the volume.
+ */
+async function runSendCommand({ chatJid, query }) {
+	const sock = session?.sock;
+	if (!sock) return;
+	const say = (text) => sock.sendMessage(chatJid, { text }).catch((error) => log.warn('[send] could not reply:', error?.message ?? error));
+	if (!query) {
+		await say('اكتب اسم الأغنية: يوت <الاسم>');
+		return;
+	}
+
+	log.info(`[send] downloading "${query}" for ${chatJid}`);
+	let file;
+	try {
+		file = await downloadAudio(query);
+	} catch (error) {
+		log.warn(`[send] could not get "${query}": ${error?.message ?? error}`);
+		await say(`مش لاقي "${query}". ${error?.message ?? ''}`.trim());
+		return;
+	}
+
+	try {
+		if (file.size > MAX_AUDIO_BYTES) {
+			log.warn(`[send] "${query}" is ${Math.round(file.size / 1048576)} MB, over the limit`);
+			await say(`الملف كبير (${Math.round(file.size / 1048576)} ميجا)، وحد واتساب 16 ميجا.`);
+			return;
+		}
+		const sent = await sock.sendMessage(chatJid, {
+			audio: { url: file.path },
+			mimetype: 'audio/mpeg',
+			fileName: `${query}.mp3`,
+		});
+		rememberSent(sent?.key?.id);
+		log.info(`[send] sent "${query}" (${Math.round(file.size / 1024)} KB, ${file.source}) to ${chatJid}`);
+	} catch (error) {
+		log.warn(`[send] could not send the file: ${error?.message ?? error}`);
+		await say(`مقدرتش أبعت الملف: ${error?.message ?? error}`);
+	} finally {
+		await unlink(file.path).catch(() => {});
+		log.info(`[send] temp file removed: ${file.path}`);
 	}
 }
 

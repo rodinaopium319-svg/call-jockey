@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile, unlink } from 'node:fs/promises';
+import { readFile, stat, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { log } from './logger.js';
@@ -191,4 +191,85 @@ export async function openSearchAudio(query, { timeoutMs = 20_000, sources = SEA
 		}
 	}
 	throw new StreamError(problems.join(' · '));
+}
+
+
+/** WhatsApp rejects audio files over about 16 MB. */
+export const MAX_AUDIO_BYTES = 16 * 1024 * 1024;
+
+/** Runs yt-dlp once, downloading to `base` and converting to mono mp3. */
+function downloadOnce(target, base, timeoutMs) {
+	return new Promise((resolve, reject) => {
+		const args = [
+			...BASE_ARGS,
+			'--extract-audio',
+			'--audio-format',
+			'mp3',
+			'--audio-quality',
+			'64K',
+			'--postprocessor-args',
+			'-ac 1',
+			'--output',
+			base,
+			target,
+		];
+		const child = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+		let stderr = '';
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			child.kill('SIGKILL');
+			reject(new StreamError(`التحميل خد وقت طويل (${Math.round(timeoutMs / 1000)} ثانية).`));
+		}, timeoutMs);
+		child.stderr.on('data', (chunk) => {
+			stderr = (stderr + chunk.toString()).slice(-4000);
+		});
+		child.once('error', (error) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			reject(new StreamError('مش قادر أشغّل برنامج التحميل على السيرفر.'));
+			log.error('[yt] yt-dlp could not start for a download:', error?.message ?? error);
+		});
+		child.once('close', (code, signal) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			if (code === 0) {
+				resolve();
+				return;
+			}
+			const line = errorLine(stderr) || lastLine(stderr);
+			if (line) log.warn(`[yt] download failed (${code ?? signal}) for ${target}: ${line}`);
+			reject(new StreamError(plainReason(stderr) ?? (line ? `it said: ${line}` : 'Nothing matched that search.')));
+		});
+	});
+}
+
+/**
+ * Downloads a song by name (or a link) as a mono mp3, trying YouTube and then SoundCloud.
+ *
+ * Resolves with `{ path, size, source }`; the caller owns the file and must delete it.
+ */
+export async function downloadAudio(query, { dir = tmpdir(), timeoutMs = 120_000 } = {}) {
+	const id = randomUUID();
+	const base = path.join(dir, `yt-${id}.%(ext)s`);
+	const out = path.join(dir, `yt-${id}.mp3`);
+	let lastError = null;
+	for (const source of SEARCH_SOURCES) {
+		const target = typeof query === 'object' ? query.url : `${source.prefix}:${query}`;
+		try {
+			await downloadOnce(target, base, timeoutMs);
+			const info = await stat(out);
+			log.info(`[yt] downloaded "${query}" from ${source.label}: ${Math.round(info.size / 1024)} KB`);
+			return { path: out, size: info.size, source: source.label };
+		} catch (error) {
+			lastError = error;
+			log.warn(`[yt] ${source.label} download failed for "${query}": ${error?.message ?? error}`);
+			await unlink(out).catch(() => {});
+			if (typeof query === 'object') break;
+		}
+	}
+	throw lastError ?? new StreamError('Nothing matched that search.');
 }
