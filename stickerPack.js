@@ -9,7 +9,7 @@
 
 /** The pack's identity, as WhatsApp expects to find it. */
 export const STICKER_PACK = {
-	name: 'عبوديي بيحبك ♥',
+	name: 'عبودي بيحبك ♥',
 	publisher: 'عبودي',
 };
 
