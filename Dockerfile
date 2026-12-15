@@ -13,7 +13,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 COPY index.js dj.js commands.js queue.js config.js logger.js ./
-RUN mkdir -p /app/media
+COPY media ./media
 
 # The WhatsApp session lives here. Mount a volume at /data so a restart keeps the pairing.
 ENV NODE_ENV=production \
