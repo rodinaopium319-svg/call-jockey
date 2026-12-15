@@ -1,4 +1,6 @@
+import { createServer } from 'node:http';
 import { mkdir } from 'node:fs/promises';
+import QRCode from 'qrcode';
 import makeWASocket, { Browsers, DisconnectReason, useMultiFileAuthState } from 'baileys';
 import { createCallManager } from 'baileys-voip';
 import { config, jidFor, numberFromJid } from './config.js';
@@ -16,6 +18,8 @@ const rememberSent = (id) => {
 };
 
 let session = null;
+/** The pairing QR currently offered by WhatsApp, for the small status page. */
+let currentQr = null;
 /** Kept outside start() so a reconnect never asks WhatsApp for a second pairing code. */
 let pairingRequested = false;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -102,7 +106,11 @@ async function start() {
 		const { connection, lastDisconnect, qr } = update;
 
 		// The raw QR string, so it can be turned into an image and scanned from a phone.
-		if (qr && !state.creds.registered) log.info(`[pair] QR: ${qr}`);
+		if (qr && !state.creds.registered) {
+			currentQr = qr;
+			log.info(`[pair] QR: ${qr}`);
+		}
+		if (connection === 'open') currentQr = null;
 
 		if (qr && !state.creds.registered && !pairingRequested && config.botNumber) {
 			pairingRequested = true;
@@ -149,6 +157,49 @@ async function start() {
 	});
 }
 
+/**
+ * A tiny page for scanning the pairing QR: open it on a computer and point the
+ * phone at the screen. Only started when the host gives us a port to listen on.
+ */
+function startQrPage() {
+	const port = Number(process.env.PORT || 0);
+	if (!port) return;
+	const server = createServer(async (req, res) => {
+		if ((req.url || '').startsWith('/qr.png')) {
+			if (!currentQr) {
+				res.writeHead(404, { 'content-type': 'text/plain' });
+				res.end('No QR right now: either the bot is already paired, or WhatsApp is between codes. Refresh in a few seconds.');
+				return;
+			}
+			try {
+				const png = await QRCode.toBuffer(currentQr, { width: 520, margin: 2 });
+				res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' });
+				res.end(png);
+			} catch (error) {
+				res.writeHead(500, { 'content-type': 'text/plain' });
+				res.end(`Could not draw the QR: ${error?.message ?? error}`);
+			}
+			return;
+		}
+		res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+		res.end(`<!doctype html><meta charset="utf-8"><title>call-jockey pairing</title>
+<body style="font-family: system-ui, sans-serif; background:#0b0b0f; color:#eee; text-align:center; padding:24px">
+<h1 style="font-size:20px">Scan to link the bot's WhatsApp</h1>
+<p style="opacity:.8">WhatsApp on the bot number &rarr; Settings &rarr; Linked devices &rarr; Link a device</p>
+<img id="qr" src="/qr.png" width="420" height="420" alt="pairing QR" style="background:#fff; padding:12px; border-radius:8px">
+<p id="state" style="opacity:.7">This page reloads the code every two seconds; a code is valid for about a minute.</p>
+<script>
+setInterval(() => {
+  const img = new Image();
+  img.onload = () => { document.getElementById('qr').src = img.src; document.getElementById('state').textContent = 'Code refreshed ' + new Date().toLocaleTimeString(); };
+  img.onerror = () => { document.getElementById('state').textContent = 'Waiting for the next code...'; };
+  img.src = '/qr.png?t=' + Date.now();
+}, 2000);
+</script></body>`);
+	});
+	server.listen(port, () => log.info(`[qr] pairing page on port ${port}`));
+}
+
 async function main() {
 	await mkdir(config.authDir, { recursive: true });
 	await mkdir(config.mediaDir, { recursive: true });
@@ -159,6 +210,7 @@ async function main() {
 	log.info(`[config] media folder: ${config.mediaDir}`);
 	log.info(`[config] session folder: ${config.authDir}`);
 	log.info(`[config] calling: ${jidFor(config.targetNumber)}`);
+	startQrPage();
 	await start();
 }
 
