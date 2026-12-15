@@ -180,8 +180,8 @@ function childrenSummary() {
 			count += 1;
 		}
 		return `| children ${Math.round(total / 1024)} MB (${count})`;
-	} catch {
-		return '';
+	} catch (error) {
+		return `| children unreadable: ${error?.message ?? error}`;
 	}
 }
 
