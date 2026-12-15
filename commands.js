@@ -25,6 +25,7 @@ const SPOKEN_PAIRS = new Map([
 	['فتح روابط', 'linksOff'],
 	['اقفل مانع الروابط', 'linksOff'],
 	['اقفل مانع روابط', 'linksOff'],
+	['صفي', 'sweep'],
 	['منع جهات الاتصال', 'contactsOn'],
 	['منع الجهات الاتصال', 'contactsOn'],
 	['منع الجهات اتصال', 'contactsOn'],

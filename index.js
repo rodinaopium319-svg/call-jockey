@@ -925,6 +925,72 @@ async function runDemoteAllCommand({ chatJid, message }) {
 	return replyIn(chatJid, message, `نزّلت الادمنز:\n${lines.join('\n')}`);
 }
 
+/**
+ * «صفي»: empties the group, leaving the bot alone in it.
+ *
+ * Admins lose admin first, then everyone else is removed, in small batches with a short pause so
+ * WhatsApp does not read the burst as spam. Whatever fails is tried once more, and the owner gets one
+ * line with the counts — nothing about this command is ever written into the group.
+ */
+async function runSweepCommand({ chatJid, message }) {
+	if (!(await botIsAdmin(chatJid))) return replyIn(chatJid, message, 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.');
+	const meta = await groupInfo(chatJid);
+	const mine = botIds();
+	const owners = ownerIds();
+	const keep = (participant) => {
+		const numbers = [participant?.id, participant?.lid, participant?.phoneNumber].map((jid) => numberFromJid(jid ?? '')).filter(Boolean);
+		return numbers.some((number) => mine.includes(number) || owners.includes(number));
+	};
+	const targets = (meta?.participants ?? []).filter((participant) => !keep(participant));
+	const admins = targets.filter((participant) => participant.admin === 'admin' || participant.admin === 'superadmin');
+	const others = targets.filter((participant) => !participant.admin);
+	if (targets.length === 0) return replyIn(chatJid, message, 'الجروب فاضي أصلاً، مفيش حد أشيله.');
+
+	const batch = (list, size) => {
+		const chunks = [];
+		for (let index = 0; index < list.length; index += size) chunks.push(list.slice(index, index + size));
+		return chunks;
+	};
+	let demoted = 0;
+	let removed = 0;
+	const failed = [];
+
+	const run = async (ids, action) => {
+		let ok = 0;
+		for (const chunk of batch(ids, 5)) {
+			try {
+				const results = await session.sock.groupParticipantsUpdate(chatJid, chunk, action);
+				for (const result of results ?? []) {
+					if ((result?.status ?? '200') === '200') ok += 1;
+					else failed.push(result?.jid ?? result?.id ?? '?');
+				}
+			} catch (error) {
+				failed.push(...chunk);
+				log.warn(`[sweep] ${action} batch of ${chunk.length} failed in ${chatJid}: ${error?.message ?? error}`);
+			}
+			// A short pause keeps the burst under WhatsApp's radar without turning this into minutes.
+			await delay(700);
+		}
+		return ok;
+	};
+
+	demoted += await run(admins.map((participant) => participant.id), 'demote');
+	removed += await run(others.map((participant) => participant.id), 'remove');
+	const leftovers = admins.map((participant) => participant.id);
+	removed += await run(leftovers, 'remove');
+
+	let stillFailing = failed.length;
+	if (stillFailing > 0) {
+		const retry = [...new Set(failed)];
+		failed.length = 0;
+		removed += await run(retry, 'remove');
+		stillFailing = failed.length;
+	}
+
+	log.info(`[sweep] demoted ${demoted}, removed ${removed}, failed ${stillFailing} in ${chatJid}`);
+	await replyIn(chatJid, message, `خلصت: نزّلت ${demoted} ادمن وطردت ${removed}، وفشل ${stillFailing}.`);
+}
+
 /** «قائمة المشرفين»: the group's invite link and its people, sent to him privately. */
 async function runAdminListCommand({ chatJid, message, inGroup, args }) {
 	const groups = await allGroups();
@@ -1155,6 +1221,20 @@ async function handleMessage(message) {
 		return;
 	}
 	lastChatJid = chatJid;
+	// «صفي» clears a group out. It belongs to the owner alone and is listed nowhere: no menu row, no
+	// help line, no reply to anyone else, and nothing about it in a public message.
+	if (command.name === 'sweep') {
+		const owner = message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid));
+		if (!owner) return;
+		if (!inGroup) {
+			await replyIn(chatJid, message, 'الأمر ده جوه الجروب بس.');
+			return;
+		}
+		void reactReceived(chatJid, message);
+		log.info(`[sweep] the owner cleared ${chatJid}`);
+		void runSweepCommand({ chatJid, message }).catch((error) => log.warn(`[sweep] failed: ${error?.message ?? error}`));
+		return;
+	}
 	void reactReceived(chatJid, message);
 	log.info(`[cmd] ${command.name}${command.query ? ` ${command.query}` : ''} from ${sender || 'owner'} in ${inGroup ? chatJid : 'direct'}`);
 	const context = {
