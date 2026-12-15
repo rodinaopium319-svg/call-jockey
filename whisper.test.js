@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId } from './whisper.js';
+import { buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { parseSpokenCommand } from './commands.js';
 
 const quoted = { participant: '111222333@lid', stanzaId: 'ABC123', message: { conversation: 'hi' } };
@@ -43,4 +43,10 @@ test('اهمس parses with the text on the same line or the next', () => {
 	assert.equal(parseSpokenCommand('اهمس\nسطر اول\nسطر تاني').query, 'سطر اول\nسطر تاني');
 	assert.equal(parseSpokenCommand('!اهمس همسة').query, 'همسة');
 	assert.equal(parseSpokenCommand('اهمس').query, '');
+});
+
+test('the whisper says who it is from', () => {
+	assert.equal(whisperText('Abdalla', 'ازيك'), 'من Abdalla: ازيك');
+	assert.equal(whisperText('  ', 'ازيك'), 'من حد: ازيك');
+	assert.equal(whisperText(undefined, 'نص'), 'من حد: نص');
 });

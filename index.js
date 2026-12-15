@@ -9,7 +9,7 @@ import { TrackQueue } from './queue.js';
 import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
 import { Permissions } from './perms.js';
-import { buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId } from './whisper.js';
+import { buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, senderJids } from './access.js';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
@@ -184,7 +184,12 @@ async function handleMessage(message) {
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
 	};
 	if (command.name === 'whisper') {
-		await runWhisperCommand({ chatJid, text: command.query, quoted: quotedFrom(message.message) });
+		await runWhisperCommand({
+			chatJid,
+			text: command.query,
+			quoted: quotedFrom(message.message),
+			senderName: message.pushName?.trim() || senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean)[0] || 'حد',
+		});
 		return;
 	}
 	if (command.name === 'link') {
@@ -332,7 +337,7 @@ async function sendDm(text) {
  * devices are encrypted for. Nobody else in the group is named in the stanza, so nobody else gets
  * anything to decrypt. Failures go back to the owner privately, never to the group.
  */
-async function runWhisperCommand({ chatJid, text, quoted }) {
+async function runWhisperCommand({ chatJid, text, quoted, senderName }) {
 	const sock = session?.sock;
 	if (!sock?.relayMessage) return;
 	if (!String(chatJid ?? '').endsWith('@g.us')) {
@@ -350,10 +355,11 @@ async function runWhisperCommand({ chatJid, text, quoted }) {
 	}
 
 	const messageId = whisperMessageId(sock.user?.id);
-	const preview = text.length > 40 ? `${text.slice(0, 40)}...` : text;
+	const body = whisperText(senderName, text);
+	const preview = body.length > 40 ? `${body.slice(0, 40)}...` : body;
 	log.info(`[whisper] sending "${preview}" to ${quoted.participant} in ${chatJid}`);
 	try {
-		await sock.relayMessage(chatJid, buildWhisperProto(text, quoted), {
+		await sock.relayMessage(chatJid, buildWhisperProto(body, quoted), {
 			messageId,
 			groupDirectReceivers: [quoted.participant],
 		});

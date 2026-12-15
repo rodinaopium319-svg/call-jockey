@@ -23,6 +23,16 @@ export function buildWhisperProto(text, quoted) {
 /** A fresh message id, the same shape the socket uses for its own sends. */
 export const whisperMessageId = (userId) => generateMessageIDV2(userId);
 
+/**
+ * The whisper text, saying who it is from.
+ *
+ * It goes out from the bot's number, so the text has to carry the human's name itself.
+ */
+export function whisperText(name, text) {
+	const who = String(name ?? '').trim() || 'حد';
+	return `من ${who}: ${text}`;
+}
+
 /** The quoted message a whisper should reply to, taken from the command's own context. */
 export function quotedFrom(message) {
 	const context = message?.extendedTextMessage?.contextInfo

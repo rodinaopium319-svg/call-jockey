@@ -130,7 +130,9 @@ There is no API in `baileys-voip` for WhatsApp's newer joinable "voice chat" roo
 
 In a group, reply to someone's message and type `اهمس <text>` (or put the text on the next line). The bot sends it through `relayMessage` with `groupDirectReceivers: [that person]`, which is WhatsApp Web's own shape for a group direct send: the stanza is addressed to the group, only that participant's devices are encrypted for, and an empty `<enc type="skmsg">` stands in for the group sender key. Nobody else is named, so nobody else receives anything to decrypt. It appears in the group for the person whispered to, and for the owner.
 
-Only the owner and the people he promoted in that group can whisper. If the person has left the group, cannot be encrypted for, or WhatsApp rejects the send, the owner gets one short Arabic line privately and nothing is posted to the group.
+The whisper text is prefixed with the name of the person who sent the command (`من <name>: <text>`), because it goes out from the bot's number and has to say who it is from.
+
+Only the owner and the people he promoted in that group can whisper. If the person has left the group, cannot be encrypted for, or WhatsApp rejects the send, the owner gets one short Arabic line privately and nothing is posted to the group. It never falls back to a private message to that person: messaging people the bot only shares a group with is exactly what gets a number banned.
 
 ## Group calls
 
