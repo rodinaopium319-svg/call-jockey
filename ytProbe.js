@@ -68,10 +68,25 @@ export async function ytMeasure() {
 			continue;
 		}
 		const startedAt = Date.now();
-		const got = await run(['--js-runtimes', 'node', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-o', '-', `https://www.youtube.com/watch?v=${id}`], 90_000);
-		const ok = got.code === 0 && got.out.length > 100_000;
-		rows.push({ song, id, title: (title ?? '').slice(0, 60), search: true, ok, kb: Math.round(got.out.length / 1024), seconds: Math.round((Date.now() - startedAt) / 1000), error: ok ? '' : errorLine(got.err) });
-		log.info(`[ytprobe] "${song}" -> ${ok ? 'downloaded' : 'refused'} ${Math.round(got.out.length / 1024)} KB in ${Math.round((Date.now() - startedAt) / 1000)}s ${ok ? '' : errorLine(got.err)}`);
+		// The client matters: one video answered the default client while music videos refused it, so
+		// every song is tried on each client until one of them produces audio.
+		let got = null;
+		let usedClient = null;
+		for (const client of ['default', 'android', 'tv']) {
+			const args = ['--js-runtimes', 'node', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-o', '-'];
+			if (client !== 'default') args.push('--extractor-args', `youtube:player_client=${client}`);
+			args.push(`https://www.youtube.com/watch?v=${id}`);
+			const attempt = await run(args, 60_000);
+			if (attempt.code === 0 && attempt.out.length > 100_000) {
+				got = attempt;
+				usedClient = client;
+				break;
+			}
+			got = attempt;
+		}
+		const ok = Boolean(usedClient);
+		rows.push({ song, id, title: (title ?? '').slice(0, 60), search: true, ok, client: usedClient, kb: Math.round((got?.out.length ?? 0) / 1024), seconds: Math.round((Date.now() - startedAt) / 1000), error: ok ? '' : errorLine(got?.err) });
+		log.info(`[ytprobe] "${song}" -> ${ok ? `downloaded on ${usedClient}` : 'refused'} ${Math.round((got?.out.length ?? 0) / 1024)} KB in ${Math.round((Date.now() - startedAt) / 1000)}s ${ok ? '' : errorLine(got?.err)}`);
 	}
 	const ok = rows.filter((row) => row.ok).length;
 	log.info(`[ytprobe] result: ${ok}/${rows.length} downloaded from YouTube`);
