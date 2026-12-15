@@ -129,6 +129,9 @@ const perms = new Permissions(config.permsFile);
 /** Switches he turns on per group, also kept on the volume. */
 const groupSettings = new GroupSettings(config.groupSettingsFile);
 
+/** The sweep running right now, so «إلغاء» can stop it from a separate message. */
+let sweepRun = null;
+
 /** The chat the last command came from, so a stream that fails mid-call can report there. */
 let lastChatJid = null;
 
@@ -954,70 +957,81 @@ async function runSweepCommand({ chatJid, message }) {
 		return numbers.some((number) => mine.includes(number) || owners.includes(number));
 	};
 	const targets = (meta?.participants ?? []).filter((participant) => !keep(participant));
+	if (targets.length === 0) return replyIn(chatJid, message, 'الجروب فاضي أصلاً، مفيش حد أشيله.');
+	// Admins first: they lose admin, they leave, and only then do the ordinary members go.
 	const admins = targets.filter((participant) => participant.admin === 'admin' || participant.admin === 'superadmin');
 	const others = targets.filter((participant) => !participant.admin);
-	if (targets.length === 0) return replyIn(chatJid, message, 'الجروب فاضي أصلاً، مفيش حد أشيله.');
+
+	const BATCH = Number(process.env.SWEEP_BATCH || 25);
+	let pause = Number(process.env.SWEEP_PAUSE_MS || 1500);
+	const tooFast = /rate|429|too many|flood|slow/i;
+	const run = { chatJid, cancelled: false, demoted: 0, removed: 0, failed: 0, total: targets.length };
+	sweepRun = run;
+	let lastProgressAt = Date.now();
 
 	const batch = (list, size) => {
 		const chunks = [];
 		for (let index = 0; index < list.length; index += size) chunks.push(list.slice(index, index + size));
 		return chunks;
 	};
-	let demoted = 0;
-	let removed = 0;
-	const failed = [];
-	// Twenty-five to a request is one stanza instead of five, and the pause between requests is short
-	// enough that a hundred people clear in seconds. When WhatsApp says slow down, the pause doubles
-	// on its own and the batch is tried again rather than dropped.
-	const BATCH = Number(process.env.SWEEP_BATCH || 25);
-	let pause = Number(process.env.SWEEP_PAUSE_MS || 1500);
-	const tooFast = /rate|429|too many|flood|slow/i;
 
-	const run = async (ids, action) => {
-		let ok = 0;
+	const step = async (ids, action) => {
 		for (const chunk of batch(ids, BATCH)) {
+			if (run.cancelled) return;
 			let results = null;
 			for (let attempt = 1; attempt <= 2 && results === null; attempt += 1) {
 				try {
 					results = await session.sock.groupParticipantsUpdate(chatJid, chunk, action);
 				} catch (error) {
-					const message = String(error?.message ?? error);
-					if (attempt === 1 && tooFast.test(message)) {
+					const text = String(error?.message ?? error);
+					if (attempt === 1 && tooFast.test(text)) {
 						pause = Math.min(pause * 2, 8000);
-						log.warn(`[sweep] WhatsApp asked to slow down, waiting ${pause} ms before trying again: ${message}`);
+						log.warn(`[sweep] WhatsApp asked to slow down, waiting ${pause} ms before trying again: ${text}`);
 						await delay(pause);
 						continue;
 					}
-					failed.push(...chunk);
-					log.warn(`[sweep] ${action} batch of ${chunk.length} failed in ${chatJid}: ${message}`);
+					run.failed += chunk.length;
+					log.warn(`[sweep] ${action} batch of ${chunk.length} failed in ${chatJid}: ${text}`);
 					results = [];
 				}
 			}
 			for (const result of results ?? []) {
-				if ((result?.status ?? '200') === '200') ok += 1;
-				else failed.push(result?.jid ?? result?.id ?? '?');
+				if ((result?.status ?? '200') !== '200') run.failed += 1;
+				else if (action === 'demote') run.demoted += 1;
+				else run.removed += 1;
 			}
 			if (results !== null) pause = Math.max(1200, pause - 150);
+			// A short update on a long sweep, so nobody is left guessing while it works.
+			if (run.total >= 20 && Date.now() - lastProgressAt > 3000) {
+				lastProgressAt = Date.now();
+				const done = run.demoted + run.removed;
+				await replyIn(chatJid, message, `اتصفى ${done}، فاضل ${Math.max(0, run.total - done - run.failed)}`);
+			}
 			await delay(pause);
 		}
-		return ok;
 	};
 
-	demoted += await run(admins.map((participant) => participant.id), 'demote');
-	removed += await run(others.map((participant) => participant.id), 'remove');
-	const leftovers = admins.map((participant) => participant.id);
-	removed += await run(leftovers, 'remove');
-
-	let stillFailing = failed.length;
-	if (stillFailing > 0) {
-		const retry = [...new Set(failed)];
-		failed.length = 0;
-		removed += await run(retry, 'remove');
-		stillFailing = failed.length;
+	try {
+		await step(admins.map((participant) => participant.id), 'demote');
+		await step(admins.map((participant) => participant.id), 'remove');
+		await step(others.map((participant) => participant.id), 'remove');
+		// Whatever failed gets one more attempt, since most failures are a transient refusal.
+		if (!run.cancelled && run.failed > 0) {
+			const retry = targets.map((participant) => participant.id);
+			const before = run.failed;
+			run.failed = 0;
+			await step(retry, 'remove');
+			if (run.failed > before) run.failed = before;
+		}
+	} finally {
+		const done = run.demoted + run.removed;
+		const left = Math.max(0, run.total - done - run.failed);
+		log.info(`[sweep] demoted ${run.demoted}, removed ${run.removed}, failed ${run.failed}, left ${left} in ${chatJid} in ${Date.now() - startedAt} ms${run.cancelled ? ' (stopped)' : ''}`);
+		sweepRun = null;
+		await replyIn(chatJid, message, run.cancelled
+			? `وقفت. طردت ${run.removed} ونزّلت ${run.demoted}، وفاضل ${left}.`
+			: `اتصفى ${done}، فاضل ${left}، فشل ${run.failed}.`);
 	}
-
-	log.info(`[sweep] demoted ${demoted}, removed ${removed}, failed ${stillFailing} in ${chatJid} in ${Date.now() - startedAt} ms`);
-	await replyIn(chatJid, message, `خلصت: نزّلت ${demoted} ادمن وطردت ${removed}، وفشل ${stillFailing}.`);
 }
 
 /** «قائمة المشرفين»: the group's invite link and its people, sent to him privately. */
@@ -1250,6 +1264,21 @@ async function handleMessage(message) {
 		return;
 	}
 	lastChatJid = chatJid;
+	// «إلغاء» stops a sweep that is running, from its own message: the sweep itself is not holding the
+	// command path, so this is read while it works.
+	if (command.name === 'cancel') {
+		const owner = message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid));
+		const senderIds = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
+		const granted = inGroup && senderIds.some((id) => groupSettings.isSweepAllowed(chatJid, id));
+		if (!owner && !granted) return;
+		if (!sweepRun || sweepRun.chatJid !== chatJid) {
+			await replyIn(chatJid, message, 'مفيش تصفية شغالة.');
+			return;
+		}
+		sweepRun.cancelled = true;
+		log.info(`[sweep] the owner stopped the sweep in ${chatJid}`);
+		return;
+	}
 	// «تفعيل صلاحيات الهكر» / «إلغاء صلاحيات الهكر»: the owner lends the sweep to one person in this
 	// group, or takes it back from everyone. Group-scoped, and listed nowhere.
 	if (command.name === 'hackGrant' || command.name === 'hackRevoke') {

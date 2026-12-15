@@ -43,3 +43,13 @@ test('the sweep permission is per group and survives a reload', async () => {
 	assert.equal(await reloaded.removeSweepAllowed('120@g.us', []), 1);
 	assert.deepEqual(reloaded.sweepAllowed('120@g.us'), []);
 });
+
+test('«إلغاء» is understood and listed nowhere', () => {
+	assert.equal(parseSpokenCommand('إلغاء')?.name, 'cancel');
+	assert.equal(parseSpokenCommand('الغاء')?.name, 'cancel');
+	const help = helpText();
+	assert.ok(!help.split('\n').some((line) => line.trim().startsWith('الغاء') || line.trim().startsWith('إلغاء')));
+	assert.ok(!menuTop().includes('إلغاء'));
+	// The three-word permission command must not be swallowed by the single-word cancel.
+	assert.equal(parseSpokenCommand('إلغاء صلاحيات الهكر')?.name, 'hackRevoke');
+});

@@ -66,6 +66,7 @@ const SPOKEN_PAIRS = new Map([
 /** The words he actually types, with or without the "!". */
 const SPOKEN = new Map([
 	['صفي', 'sweep'],
+	['الغاء', 'cancel'],
 	['شغل', 'play'],
 	['شغلي', 'play'],
 	['play', 'play'],
