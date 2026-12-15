@@ -11,6 +11,7 @@ test('the contact-card commands are understood the way he writes them', () => {
 	assert.equal(parseSpokenCommand('منع الكونتاكت')?.name, 'contactsOn');
 	assert.equal(parseSpokenCommand('شغل جهات الاتصال')?.name, 'contactsOff');
 	assert.equal(parseSpokenCommand('شغل الكونتاكت')?.name, 'contactsOff');
+	assert.equal(parseSpokenCommand('تفعيل جهات الاتصال')?.name, 'contactsOff');
 });
 
 test('the contact switch is kept per group and survives a reload', async () => {

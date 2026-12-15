@@ -29,6 +29,8 @@ const SPOKEN_PAIRS = new Map([
 	['منع جهات اتصال', 'contactsOn'],
 	['منع الكونتاكت', 'contactsOn'],
 	['منع كونتاكت', 'contactsOn'],
+	['تفعيل جهات الاتصال', 'contactsOff'],
+	['تفعيل جهات اتصال', 'contactsOff'],
 	['شغل جهات الاتصال', 'contactsOff'],
 	['شغل جهات اتصال', 'contactsOff'],
 	['شغل الكونتاكت', 'contactsOff'],
