@@ -33,12 +33,51 @@ function extractText(message) {
 		|| '';
 }
 
+/** The owner's LID (WhatsApp's privacy id for the same person), learned at connect time. */
+let ownerLid = null;
+
+async function pnForLid(lid) {
+	try {
+		return await session?.sock?.signalRepository?.lidMapping?.getPNForLID(lid);
+	} catch (error) {
+		log.warn(`[cmd] could not resolve ${lid} to a phone number: ${error?.message ?? error}`);
+		return null;
+	}
+}
+
+/** Ask WhatsApp which LID belongs to the owner's phone number, so LID-addressed chats match. */
+async function resolveOwnerLid(sock) {
+	if (!config.ownerNumber) return;
+	try {
+		const lid = await sock.signalRepository?.lidMapping?.getLIDForPN(jidFor(config.ownerNumber));
+		if (lid) {
+			ownerLid = lid;
+			log.info(`[cmd] owner ${config.ownerNumber} is ${lid}`);
+		} else {
+			log.warn('[cmd] WhatsApp did not return an owner LID; matching on the phone number only');
+		}
+	} catch (error) {
+		log.warn(`[cmd] owner LID lookup failed: ${error?.message ?? error}`);
+	}
+}
+
 /** Commands come from the owner's number, or from the bot's own chat with itself. */
-function isAllowed(message) {
+async function isAllowed(message) {
 	if (message.key.fromMe) return true;
 	if (!config.ownerNumber) return false;
 	const jids = [message.key.remoteJid, message.key.remoteJidAlt, message.key.senderPn].filter(Boolean);
-	return jids.some((jid) => numberFromJid(jid) === config.ownerNumber);
+	if (jids.some((jid) => numberFromJid(jid) === config.ownerNumber)) return true;
+	for (const jid of jids) {
+		if (!jid.endsWith('@lid')) continue;
+		if (ownerLid && jid === ownerLid) return true;
+		const pn = await pnForLid(jid);
+		if (pn && numberFromJid(pn) === config.ownerNumber) {
+			ownerLid = jid;
+			log.info(`[cmd] owner LID learned from a message: ${jid}`);
+			return true;
+		}
+	}
+	return false;
 }
 
 async function handleMessage(message) {
@@ -46,7 +85,7 @@ async function handleMessage(message) {
 	if (sentIds.has(message.key.id)) return;
 	const command = parseCommand(extractText(message.message), config.prefix);
 	if (!command) return;
-	if (!isAllowed(message)) {
+	if (!(await isAllowed(message))) {
 		log.info(`[cmd] ignoring "${command.name}" from ${message.key.remoteJid}`);
 		return;
 	}
@@ -119,6 +158,7 @@ async function start() {
 
 		if (connection === 'open') {
 			log.info(`[wa] connected as ${sock.user?.id ?? 'unknown'}`);
+			void resolveOwnerLid(sock);
 			if (!session.calls) {
 				session.calls = createCallManager(sock);
 				session.calls.on('error', (error) => log.error('[call] manager error:', error?.message ?? error));
