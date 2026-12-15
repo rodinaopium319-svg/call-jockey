@@ -129,6 +129,32 @@ const perms = new Permissions(config.permsFile);
 /** Switches he turns on per group, also kept on the volume. */
 const groupSettings = new GroupSettings(config.groupSettingsFile);
 
+/** True while a call is up, so the memory samples know when a call's cost is being measured. */
+let callMemoryOn = false;
+
+/**
+ * Samples memory every thirty seconds, and marks the samples that belong to a call.
+ *
+ * The question is how much one live call costs, so the same number is logged before a call starts,
+ * while it runs, and once after it ends. Nothing is estimated: these are the process's own numbers.
+ */
+function startCallMemoryWatch(intervalMs = Number(process.env.CALL_MEMORY_MS || 30_000)) {
+	const timer = setInterval(() => {
+		const inCall = Boolean(session?.dj?.targetJid);
+		if (inCall && !callMemoryOn) {
+			callMemoryOn = true;
+			logMemory('call-start');
+		} else if (inCall) {
+			logMemory('call');
+		} else if (callMemoryOn) {
+			callMemoryOn = false;
+			logMemory('call-end');
+		}
+	}, intervalMs);
+	timer.unref();
+	return timer;
+}
+
 /** The sweep running right now, so «إلغاء» can stop it from a separate message. */
 let sweepRun = null;
 
@@ -1458,6 +1484,7 @@ async function joinOpenGroupCall(groupJid) {
 	try {
 		const call = await session.calls.placeGroupCall([], { group: groupJid });
 		session.dj?.adopt(call, { kind: 'group', jid: groupJid });
+						logMemory('call-start');
 		log.info(`[call] joined the open group call in ${groupJid}`);
 		return call;
 	} catch (error) {
@@ -1534,6 +1561,7 @@ async function runLinkCommand({ chatJid, command }) {
 	});
 
 	session.dj?.adopt(call, { kind: 'group', jid: chatJid });
+					logMemory('call-start');
 	await sock.sendMessage(chatJid, { text: 'دخلت المكالمة. ابعت شغل <اسم الأغنية> وأنا هشغلها.' }).catch(() => {});
 }
 
@@ -1847,6 +1875,7 @@ async function start() {
 					try {
 						const call = await offer.accept();
 						session.dj.adopt(call, offer.isGroup ? { kind: 'group', jid: groupJid } : {});
+						logMemory('call-start');
 						const dm = config.ownerLids[0] ? `${config.ownerLids[0]}@lid` : jidFor(config.ownerNumber);
 						const where = offer.isGroup ? 'دخلت مكالمة الجروب' : 'رديت على المكالمة';
 						const sent = await session.sock.sendMessage(dm, { text: `${where}. ابعت شغل <اسم الأغنية> وأنا هشغلها.` });
@@ -1998,6 +2027,7 @@ async function main() {
 	log.info(`[config] calling: ${callJid()}`);
 	logMemory('startup');
 	startMemoryLog();
+	startCallMemoryWatch();
 	startQrPage();
 	await start();
 }
