@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, getInteractiveResponse, useMultiFileAuthState } from 'baileys';
@@ -143,16 +144,45 @@ function startCallMemoryWatch(intervalMs = Number(process.env.CALL_MEMORY_MS || 
 		const inCall = Boolean(session?.dj?.targetJid);
 		if (inCall && !callMemoryOn) {
 			callMemoryOn = true;
-			logMemory('call-start');
+			logMemory(`call-start ${childrenSummary()}`);
 		} else if (inCall) {
-			logMemory('call');
+			logMemory(`call ${childrenSummary()}`);
 		} else if (callMemoryOn) {
 			callMemoryOn = false;
-			logMemory('call-end');
+			logMemory(`call-end ${childrenSummary()}`);
 		}
 	}, intervalMs);
 	timer.unref();
 	return timer;
+}
+
+/**
+ * What this process's children are holding, in one line.
+ *
+ * The audio is decoded by ffmpeg processes, so their memory is not in this process's own RSS: a call
+ * costs a little here and a child's worth outside it. Reading /proc is the only way to see both.
+ */
+function childrenSummary() {
+	try {
+		let total = 0;
+		let count = 0;
+		for (const entry of readdirSync('/proc')) {
+			if (!/^\d+$/.test(entry)) continue;
+			let status = '';
+			try {
+				status = readFileSync(`/proc/${entry}/status`, 'utf8');
+			} catch {
+				continue;
+			}
+			const parent = /PPid:\s+(\d+)/.exec(status)?.[1];
+			if (Number(parent) !== process.pid) continue;
+			total += Number(/VmRSS:\s+(\d+) kB/.exec(status)?.[1] ?? 0);
+			count += 1;
+		}
+		return `| children ${Math.round(total / 1024)} MB (${count})`;
+	} catch {
+		return '';
+	}
 }
 
 /** The sweep running right now, so «إلغاء» can stop it from a separate message. */
