@@ -16,6 +16,7 @@ import { imageToSticker, videoSound, videoToSticker } from './stickers.js';
 import { menuTop, sectionButtons, sectionFromReply, sectionRows, sectionText } from './menu.js';
 import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
 import { stickerProbe } from './stickerProbe.js';
+import { withStickerPack } from './stickerPack.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
@@ -435,7 +436,9 @@ async function stickerFrom({ chatJid, source, kind, replyTo }) {
 			logger: log,
 			reuploadRequest: session.sock.updateMediaMessage,
 		});
-		const sticker = kind === 'image' ? await imageToSticker(media) : await videoToSticker(media);
+		const raw = kind === 'image' ? await imageToSticker(media) : await videoToSticker(media);
+		// The pack name lives in the file, which is what WhatsApp shows when it is added to a pack.
+		const sticker = raw ? withStickerPack(raw) : raw;
 		if (!sticker) {
 			log.warn('[sticker] could not make a sticker from that file');
 			return false;
