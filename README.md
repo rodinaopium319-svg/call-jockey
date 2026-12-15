@@ -114,7 +114,9 @@ If you want a group's own admins to be able to command the bot without promoting
 
 The bot answers a direct call from the owner, or from anyone he promoted in any group. It says so in the owner's chat and then keeps taking commands: `شغل <song>` plays into the call that is already up instead of dialing a new one. It does not hang up when the track ends; `وقف` ends the call.
 
-Every other incoming call, and every group call invitation, is declined.
+A group call invitation (someone starts a group call in a group the bot is in) is answered the same way when the person who started it is the owner or promoted in that group, and the bot then streams into that group call. Every other incoming call is declined.
+
+There is no API in `baileys-voip` for WhatsApp's newer joinable "voice chat" room: the package can ring a group (`placeGroupCall`), answer an invitation into a group call, and create or join a call link, but it cannot create or enter a voice-chat room that does not ring.
 
 ## Group calls
 

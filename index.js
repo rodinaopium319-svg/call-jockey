@@ -283,16 +283,26 @@ async function start() {
 					const promoted = jids.some((jid) => perms.hasAnywhere(numberFromJid(jid)));
 					const who = owner ? ' (owner)' : promoted ? ' (promoted)' : '';
 					log.info(`[call] incoming call from ${offer.from}${offer.isGroup ? ' (group)' : ''}${who}`);
-					if (offer.isGroup || (!owner && !promoted)) {
+					const groupJid = offer.groupJid;
+					const promotedHere = Boolean(groupJid) && jids
+						.map((jid) => numberFromJid(jid))
+						.some((id) => perms.has(groupJid, id));
+					if (!owner && !promoted && !promotedHere) {
 						log.info('[call] declining: only the owner and the people he promoted get answered');
+						offer.reject().catch((error) => log.warn('[call] could not decline:', error?.message ?? error));
+						return;
+					}
+					if (offer.isGroup && !groupJid) {
+						log.info('[call] declining a group call with no group attached');
 						offer.reject().catch((error) => log.warn('[call] could not decline:', error?.message ?? error));
 						return;
 					}
 					try {
 						const call = await offer.accept();
-						session.dj.adopt(call);
+						session.dj.adopt(call, offer.isGroup ? { kind: 'group', jid: groupJid } : {});
 						const dm = config.ownerLids[0] ? `${config.ownerLids[0]}@lid` : jidFor(config.ownerNumber);
-						const sent = await session.sock.sendMessage(dm, { text: 'رديت على المكالمة. ابعت شغل <اسم الأغنية> وأنا هشغلها.' });
+						const where = offer.isGroup ? 'دخلت مكالمة الجروب' : 'رديت على المكالمة';
+						const sent = await session.sock.sendMessage(dm, { text: `${where}. ابعت شغل <اسم الأغنية> وأنا هشغلها.` });
 						rememberSent(sent?.key?.id);
 					} catch (error) {
 						log.error('[call] could not answer:', error?.message ?? error);

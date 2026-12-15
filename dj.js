@@ -110,18 +110,18 @@ export class DJ {
 	 * Takes over a call that is already up because someone rang the bot and it answered.
 	 * Commands from the chat then play into that call instead of dialing a new one.
 	 */
-	adopt(call) {
+	adopt(call, { kind = 'direct', jid = callJid() } = {}) {
 		if (this.call && this.call !== call && this.call.status !== CallStatus.Ended) {
 			log.info('[call] one call at a time: hanging up the other one');
 			void this.call.hangup().catch(() => {});
 		}
 		this.call = call;
-		this.targetKind = 'direct';
-		this.targetJid = callJid();
+		this.targetKind = kind === 'group' ? 'group' : 'direct';
+		this.targetJid = jid;
 		this.answered = true;
 		this.attach(call);
 		call.subscribe(this.player);
-		log.info('[call] answered: the other side is on the line');
+		log.info(`[call] joined: ${this.targetKind} ${this.targetJid}`);
 		if (this.player.state.status === AudioPlayerStatus.Idle && this.queue.length > 0) void this.advance();
 		return call;
 	}
