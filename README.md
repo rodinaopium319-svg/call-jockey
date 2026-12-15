@@ -129,6 +129,18 @@ A private call is answered for the owner only, whatever else someone is promoted
 
 There is no API in `baileys-voip` for WhatsApp's newer joinable "voice chat" room: the package can ring a group (`placeGroupCall`), answer an invitation into a group call, and create or join a call link, but it cannot create or enter a voice-chat room that does not ring.
 
+## The menu and stickers
+
+`منيو` sends the bot's own menu: a title with the name **عبودي**, one warm line, then every command it knows, followed by a short clip (`media/menu.mp4`, a 320x320 H.264 MP4 sent as a video with `gifPlayback: true`, which is how WhatsApp shows a GIF).
+
+Send the bot a photo and it answers with a sticker made from it: `ffmpeg` scales the picture so the short side fills 512, centre-crops it square, and encodes one frame as WebP. Send a video and it answers with an animated sticker: the same crop, 15 frames a second, at most six seconds, encoded with `libwebp_anim`. If the result is over 900 KB it is made again at lower quality rather than sent and refused. Both run only for people who may command the bot, so a stranger's picture in a group gets no answer, and files over 24 MB are ignored instead of being pulled into a 0.5 GB box.
+
+Baileys sets `isAnimated` on the sticker message itself by reading the WebP header (`isAnimatedWebp`), so nothing has to be flagged by hand.
+
+### Stickers with sound
+
+The proto can carry it: `proto.Message.StickerMessage` has an `audioMessage` field next to `isAnimated`, `isLottie` and `isAvatar`. Baileys' own sender cannot build it: `sock.sendMessage(jid, { sticker })` uploads the WebP and fills in only the sticker's own media fields, with no path for a second upload, so a sound sticker cannot be sent through the normal call. Doing it by hand would mean uploading the WebP and the audio separately, filling in `stickerMessage.audioMessage` by hand, and sending it with `relayMessage` - and there is no evidence anywhere that WhatsApp's servers accept that shape from a linked device. So: not supported today, and not faked.
+
 ## Group admin tools
 
 All of these are the owner's own tools: a promoted person gets a short refusal, everyone else is ignored. The bot must be an **admin** in the group, or WhatsApp refuses the action; the bot says that plainly in one line instead of pretending it worked.
@@ -240,6 +252,7 @@ yt.js           yt-dlp: links, searches, and the plain-words failure reasons
 audio.js        the FFmpeg chain: loudness normalisation, limiting, PCM out
 whisper.js      group whispers: the quoting proto, the waiting whisper and the failure wording
 groupSettings.js the per-group switches and the kicked list, kept on the volume
+stickers.js     photo and video to WebP stickers with ffmpeg
 config.js       environment variables
 logger.js       timestamped log lines
 queue.test.js   tests for the queue, the command parser and the Arabic replies

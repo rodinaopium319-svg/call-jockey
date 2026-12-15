@@ -1,16 +1,18 @@
 import { createServer } from 'node:http';
 import { mkdir, unlink } from 'node:fs/promises';
+import path from 'node:path';
 import QRCode from 'qrcode';
-import makeWASocket, { Browsers, DisconnectReason, useMultiFileAuthState } from 'baileys';
+import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, useMultiFileAuthState } from 'baileys';
 import { createCallManager } from 'baileys-voip';
 import { callJid, config, jidFor, numberFromJid } from './config.js';
 import { log } from './logger.js';
 import { TrackQueue, normalizeArabic } from './queue.js';
-import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
+import { helpText, parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
 import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { GroupSettings } from './groupSettings.js';
+import { imageToSticker, videoToSticker } from './stickers.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
@@ -246,6 +248,61 @@ function whisperKeysFor(message) {
 	return { keys, dmJid };
 }
 
+/** The little film that rides with the menu, shipped inside the image. */
+const MENU_VIDEO = path.join(config.mediaDir, 'menu.mp4');
+
+/** The line above the command list: short, and it sounds like him. */
+const MENU_GREETING = 'أهلاً بيك. أنا عبودي، شغلي الموسيقى والهمس وشوية حاجات في الجروب.';
+
+/** The menu: a title, one warm line, then every command the bot knows. */
+async function runMenuCommand({ chatJid, message }) {
+	await replyIn(chatJid, message, `*عبودي*\n${MENU_GREETING}\n\n${helpText()}`);
+	if (!session?.sock) return;
+	try {
+		const sent = await session.sock.sendMessage(chatJid, { video: { url: MENU_VIDEO }, gifPlayback: true }, { quoted: message });
+		rememberSent(sent?.key?.id);
+		log.info(`[menu] sent the menu and the clip to ${chatJid}`);
+	} catch (error) {
+		log.warn(`[menu] could not send the clip: ${error?.message ?? error}`);
+	}
+}
+
+/**
+ * Answers a photo or a video with a sticker made from it.
+ *
+ * Only people who may command the bot get an answer, so a stranger posting a picture in a group is
+ * not served, and the bot's own messages are never read back.
+ */
+async function maybeSendSticker({ message, chatJid }) {
+	const image = message.message?.imageMessage;
+	const video = message.message?.videoMessage;
+	if (!image && !video) return false;
+	if (message.key.fromMe) return false;
+	if (!(await isAllowed(message))) return false;
+	const size = Number(image?.fileLength ?? video?.fileLength ?? 0);
+	if (size > 24 * 1024 * 1024) {
+		log.info(`[sticker] ignoring a ${Math.round(size / 1024 / 1024)} MB file, too big to convert here`);
+		return false;
+	}
+	try {
+		const media = await downloadMediaMessage(message, 'buffer', {}, {
+			logger: log,
+			reuploadRequest: session.sock.updateMediaMessage,
+		});
+		const sticker = image ? await imageToSticker(media) : await videoToSticker(media);
+		if (!sticker) {
+			log.warn('[sticker] could not make a sticker from that file');
+			return false;
+		}
+		const sent = await session.sock.sendMessage(chatJid, { sticker }, { quoted: message });
+		rememberSent(sent?.key?.id);
+		log.info(`[sticker] sent a ${image ? 'still' : 'moving'} sticker (${Math.round(sticker.length / 1024)} KB) to ${chatJid}`);
+	} catch (error) {
+		log.warn(`[sticker] failed: ${error?.message ?? error}`);
+	}
+	return true;
+}
+
 /** Sends a short line in the chat, as a reply to the command when we have one. */
 async function replyIn(chatJid, message, text) {
 	if (!session?.sock || !text) return;
@@ -463,6 +520,7 @@ async function handleMessage(message) {
 		log.info(`[cmd] ignoring "${command.name}" from ${sender} in a private chat: only whisper text is taken there`);
 		return;
 	}
+	if (await maybeSendSticker({ message, chatJid })) return;
 	if (!session?.dj) {
 		log.warn('[cmd] command before the WhatsApp session was ready');
 		return;
@@ -493,6 +551,10 @@ async function handleMessage(message) {
 		else if (command.name === 'groupClose' || command.name === 'groupOpen') await runGroupSettingCommand({ chatJid, message, command });
 		else if (command.name === 'clearKicked') await runClearKickedCommand({ chatJid, message });
 		else await runLinksCommand({ chatJid, message, command });
+		return;
+	}
+	if (command.name === 'menu') {
+		await runMenuCommand({ chatJid, message });
 		return;
 	}
 	if (command.name === 'send') {
