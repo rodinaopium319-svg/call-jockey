@@ -1,0 +1,140 @@
+# call-jockey
+
+A WhatsApp bot that calls one number and plays your own audio files into the call, one after another.
+
+It runs on [Baileys](https://github.com/WhiskeySockets/Baileys) 7.2 and its `baileys-voip` package, which does the calling (signalling, media relay, MLow/Opus audio) inside WebAssembly. `node-datachannel` carries the media link and `ffmpeg` decodes your files.
+
+This first version does 1:1 calls only, plays local files only, and has no song search or download of any kind.
+
+## What it does
+
+- Pairs the bot's own WhatsApp number once, by 8-character code, and keeps the session on disk.
+- On a command, calls the configured number and plays a file into the call.
+- Queues the files: when one finishes, the next one starts.
+- Hangs up when the queue is empty (configurable).
+- Logs every call state change (`offering -> ringing -> active -> ended`) to the console.
+
+## What you need
+
+- A second WhatsApp number, **not** your main one, already registered in WhatsApp on some phone. The bot links to it as a linked device, exactly like WhatsApp Web does.
+- Node.js 20.18 or newer.
+- `ffmpeg` on the PATH.
+- A place to run it that stays on: a phone with Termux, a small server, or Railway.
+
+## Configuration
+
+Everything comes from environment variables.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BOT_NUMBER` | none | The bot's own number in international form, digits only (`201234567890`). Only needed to print the pairing code the first time. |
+| `OWNER_NUMBER` | none | The only number allowed to send commands, digits only. |
+| `TARGET_NUMBER` | `OWNER_NUMBER` | The number the bot calls. |
+| `AUTH_DIR` | `./auth` | Where the WhatsApp session is stored. On a host, point it at the volume. |
+| `MEDIA_DIR` | `./media` | Where the audio files are. |
+| `COMMAND_PREFIX` | `!` | Command prefix. |
+| `CALL_ACTIVE_TIMEOUT_MS` | `45000` | How long to wait for the other side to answer. |
+| `AUTO_HANGUP_WHEN_QUEUE_EMPTY` | `true` | Hang up when the last file ends. |
+| `REPLY_IN_CHAT` | `true` | Answer commands in the chat. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+
+## Run it
+
+```sh
+npm install
+BOT_NUMBER=201234567890 OWNER_NUMBER=201000000000 npm start
+```
+
+The first start prints a pairing code in the log:
+
+```
+----------------------------------------------------------
+  PAIRING CODE: ABCD-1234
+  On the phone that has the bot number: WhatsApp -> Linked
+  devices -> Link a device -> "Link with phone number instead"
+  -> type the code. The code expires in a couple of minutes.
+----------------------------------------------------------
+```
+
+Then on the phone that holds the **bot's** number:
+
+1. Open WhatsApp and go to **Settings -> Linked devices -> Link a device**.
+2. Choose **Link with phone number instead**.
+3. Type the 8 characters from the log.
+
+When it works the log shows `[wa] connected as ...`. The session is saved in `AUTH_DIR`, so a restart does not ask again. If the pairing code expires, restart the bot to get a new one.
+
+Note: WhatsApp logs a linked device out if the phone with the account is not used for 14 days, so open that WhatsApp now and then.
+
+## Put audio files on it
+
+Drop `.mp3`, `.m4a`, `.ogg`, `.opus`, `.wav` or `.flac` files in `MEDIA_DIR` (default `media/`). Subfolders are ignored.
+
+## Commands
+
+Send these from the owner's number, or from the bot's own chat with itself.
+
+| Command | What it does |
+| --- | --- |
+| `!play` | Call and play every file in the media folder, in name order. |
+| `!play omri` | Play the files whose name contains every word you typed, ignoring case. |
+| `!skip` | Stop the current file and start the next one. |
+| `!stop` | Clear the queue and hang up. |
+| `!status` | The call state, what is playing, what is waiting. |
+| `!list` | The audio files the bot can see. |
+| `!help` | The command list. |
+
+## First test call
+
+1. Start the bot and wait for `[wa] connected`.
+2. Put one short file in `media/`, for example `media/test.mp3`.
+3. From your phone, message the bot number: `!play test`.
+4. Your phone rings from the bot's number. Answer it.
+5. The log shows `[call] active: audio is going into the call now` and then `[queue] playing test.mp3`.
+6. When the file ends the bot hangs up (unless `AUTO_HANGUP_WHEN_QUEUE_EMPTY=false`).
+
+## Deploy on Railway
+
+Railway's free plan is enough to start: no card, $5 of usage a month, 0.5 GB RAM, one 0.5 GB volume, and a service only sleeps after several minutes **without outbound traffic**, so a bot holding a WhatsApp connection stays awake.
+
+1. Create a project on [railway.com](https://railway.com) and choose **Deploy from GitHub repo**, pointing at this repo. The `Dockerfile` is picked up automatically.
+2. Add a **volume** to the service and mount it at `/data`. The image already points `AUTH_DIR` at `/data/auth`, so the pairing survives restarts and redeploys.
+3. Add the variables under **Variables**: `BOT_NUMBER`, `OWNER_NUMBER` (and `TARGET_NUMBER` if it differs).
+4. Deploy, open the logs, and pair with the code as above.
+5. To add songs, copy them into the service's `/app/media` folder: either commit them to the repo and add a `COPY media ./media` line to the Dockerfile, or copy them straight into the volume with `railway volume browse` / `railway ssh` and set `MEDIA_DIR=/data/media`.
+
+Notes:
+
+- If Railway shows your account as a **Limited Trial** (not verified through GitHub), outbound network access is restricted to a few ports. The call's media link needs UDP, so verify the account at railway.com/verify before blaming the code.
+- Deploys that remount a volume cause a few seconds of downtime, so the call in progress ends. Pairing is kept.
+
+## Troubleshooting
+
+| What you see | What it means |
+| --- | --- |
+| `[pair] no session saved and BOT_NUMBER is not set` | Set `BOT_NUMBER` and restart. |
+| The code is rejected on the phone | It expired (about two minutes). Restart the bot for a fresh one. |
+| `[call] not answered within 45s` | Nobody picked up, or the number cannot receive WhatsApp calls. Raise `CALL_ACTIVE_TIMEOUT_MS` if you need more time. |
+| `[call] ... (media failed: ...)` | The media link to WhatsApp's relay did not come up: usually blocked UDP on the host, or a relay quirk. Check the host's network first. |
+| `[player] error: ... ffmpeg` | `ffmpeg` is missing from the PATH, or the file cannot be decoded. |
+| `[wa] connection closed (401)` | The session was logged out. Delete `AUTH_DIR` and pair again. |
+| Nothing happens on `!play` | The message did not come from `OWNER_NUMBER`. Check the digits, international form, no `+`. |
+
+## Limits and risks
+
+- **Ban risk.** WhatsApp treats unofficial clients as a Terms of Service violation and can ban the number, temporarily or permanently. Use a number you can lose, and do not use your main number.
+- 1:1 calls only in this version. Group calls exist in `baileys-voip` but are not wired up here, and a WhatsApp group call holds 32 people at most.
+- `baileys-voip` is new (0.1.x, December 2026). If a call fails to connect, update the package first: relay fixes are landing every few days.
+- No song search, no downloading from any site. Files you put in `MEDIA_DIR` are the whole library.
+
+## Layout
+
+```
+index.js        WhatsApp socket, pairing, command routing
+dj.js           one call, one audio player, the queue
+commands.js     command parsing and replies
+queue.js        the queue and the media folder
+config.js       environment variables
+logger.js       timestamped log lines
+queue.test.js   tests for the queue and the command parser
+```

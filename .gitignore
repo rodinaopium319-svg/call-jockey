@@ -1,0 +1,12 @@
+node_modules/
+auth/
+data/
+media/*.mp3
+media/*.m4a
+media/*.ogg
+media/*.opus
+media/*.wav
+media/*.flac
+media/*.aac
+.env
+*.log
