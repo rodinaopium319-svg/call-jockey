@@ -112,7 +112,7 @@ async function start() {
 		}
 		if (connection === 'open') currentQr = null;
 
-		if (qr && !state.creds.registered && !pairingRequested && config.botNumber) {
+		if (qr && !state.creds.registered && !pairingRequested && config.botNumber && config.pairWithCode) {
 			pairingRequested = true;
 			void requestPairingCode(sock);
 		}

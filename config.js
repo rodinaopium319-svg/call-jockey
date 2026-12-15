@@ -29,6 +29,8 @@ export const config = {
 	/** Only this number can send commands (the bot's own chat with itself also works). */
 	ownerNumber: digits(process.env.OWNER_NUMBER),
 	prefix: process.env.COMMAND_PREFIX || '!',
+	/** Ask WhatsApp for an 8-character pairing code instead of scanning the QR. Off by default. */
+	pairWithCode: bool(process.env.PAIR_WITH_CODE, false),
 	/** How long to wait for the other side to answer. */
 	callActiveTimeoutMs: Number(process.env.CALL_ACTIVE_TIMEOUT_MS || 45_000),
 	/** Hang up when the last queued file has finished. */
