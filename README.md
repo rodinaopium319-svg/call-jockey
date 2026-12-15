@@ -88,7 +88,8 @@ Send these from the owner's number, or from the bot's own chat with itself.
 | `شغل مرجان مصطفى الجن` / `!play omri` | Play the matching files; if nothing matches, search YouTube and then SoundCloud and stream the first hit. |
 | `!yt <link>` | Stream a YouTube link directly. |
 | `لينك` / `!link` | Start a call, post the WhatsApp call link in the chat, join it, and wait for a song. Everyone who taps the link joins the same call. |
-| `اهمس <text>` | Reply to someone's message in a group and send this: the text goes to that one person only, as a group message nobody else can read. The text can also sit on the next line. |
+| `اهمس` | Reply to someone's message in a group and send this alone: the bot asks for the words privately, and your next private message goes to that one person only, as a group message nobody else can read. |
+| `اهمس <text>` | The same, with the text in the command, for when it is nothing secret. The text can also sit on the next line. |
 | `علي الصوت` / `علي 150` | Turn the bot's audio up one step (20 points), or to a given percentage. |
 | `وطي الصوت` / `وطي 60` | Turn it down one step, or to a given percentage. |
 | `صوت 150` | Set the volume, 0 to 200 percent. `صوت` alone reports the current level. |
@@ -128,7 +129,16 @@ There is no API in `baileys-voip` for WhatsApp's newer joinable "voice chat" roo
 
 ## Whispers
 
-In a group, reply to someone's message and type `اهمس <text>` (or put the text on the next line). The bot sends it through `relayMessage` with `groupDirectReceivers: [that person]`, which is WhatsApp Web's own shape for a group direct send: the stanza is addressed to the group, only that participant's devices are encrypted for, and an empty `<enc type="skmsg">` stands in for the group sender key. Nobody else is named, so nobody else receives anything to decrypt. It appears in the group for the person whispered to, and for the owner.
+Reply to someone's message in a group and type `اهمس` on its own, with no text. Typing the words in the group would show them to the whole group, so the bot asks for them privately instead:
+
+1. In the group, reply to the person's message and send `اهمس`.
+2. The bot sends you a private message naming the group and the person, and asking for the words.
+3. Your next private message is the whisper. A command you send instead (`شغل`, `وقف`, `صوت`...) still runs as a command and leaves the whisper waiting.
+4. The whisper goes to that person in the group, prefixed with your name and quoting the message you replied to.
+
+`الغاء` (or `الغي`, `cancel`) privately drops a waiting whisper, and so does waiting more than five minutes: the bot tells you when it drops it. Only one whisper waits at a time; starting another replaces it and says so. `اهمس <text>` still works in one step for a whisper that is not secret.
+
+The bot sends the whisper through `relayMessage` with `groupDirectReceivers: [that person]`, which is WhatsApp Web's own shape for a group direct send: the stanza is addressed to the group, only that participant's devices are encrypted for, and an empty `<enc type="skmsg">` stands in for the group sender key. Nobody else is named, so nobody else receives anything to decrypt. It appears in the group for the person whispered to, and for the owner.
 
 The whisper text is prefixed with the name of the person who sent the command (`من <name>: <text>`), because it goes out from the bot's number and has to say who it is from.
 
@@ -203,7 +213,7 @@ commands.js     command parsing and replies
 queue.js        the queue, the media folder, Arabic-aware name matching
 yt.js           yt-dlp: links, searches, and the plain-words failure reasons
 audio.js        the FFmpeg chain: loudness normalisation, limiting, PCM out
-whisper.js      group whispers: the quoting proto and the failure wording
+whisper.js      group whispers: the quoting proto, the waiting whisper and the failure wording
 config.js       environment variables
 logger.js       timestamped log lines
 queue.test.js   tests for the queue, the command parser and the Arabic replies

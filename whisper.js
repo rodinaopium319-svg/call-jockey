@@ -58,3 +58,58 @@ export function whisperFailureReason(error) {
 	if (/not-authorized|forbidden|unauthorized/i.test(text)) return 'واتساب رفض الرسالة.';
 	return `واتساب رفض الرسالة: ${text}`;
 }
+
+
+/**
+ * The whisper waiting for its text.
+ *
+ * The command alone in a group leaks nothing; the text arrives in a private message and is then
+ * delivered into the group for one person only. One at a time, cancelled by hand or by the clock.
+ */
+export class PendingWhisper {
+	constructor({ ttlMs = Number(process.env.WHISPER_TTL_MS || 5 * 60_000), onExpire = () => {} } = {}) {
+		this.ttlMs = ttlMs;
+		this.onExpire = onExpire;
+		this.entry = null;
+		this.timer = null;
+	}
+
+	/** Remembers a new whisper; returns the one it replaced, if any. */
+	start(entry) {
+		const previous = this.entry;
+		this.clearTimer();
+		this.entry = { ...entry, at: Date.now() };
+		this.timer = setTimeout(() => {
+			const expired = this.entry;
+			this.entry = null;
+			this.timer = null;
+			if (expired) this.onExpire(expired);
+		}, this.ttlMs);
+		this.timer.unref?.();
+		return previous;
+	}
+
+	peek() {
+		return this.entry;
+	}
+
+	/** Takes the whisper and forgets it, so a second message cannot be delivered as well. */
+	take() {
+		const entry = this.entry;
+		this.entry = null;
+		this.clearTimer();
+		return entry;
+	}
+
+	cancel() {
+		const had = Boolean(this.entry);
+		this.entry = null;
+		this.clearTimer();
+		return had;
+	}
+
+	clearTimer() {
+		if (this.timer) clearTimeout(this.timer);
+		this.timer = null;
+	}
+}

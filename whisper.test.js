@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
+import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
+import { normalizeArabic } from './queue.js';
 import { parseSpokenCommand } from './commands.js';
 
 const quoted = { participant: '111222333@lid', stanzaId: 'ABC123', message: { conversation: 'hi' } };
@@ -49,4 +50,35 @@ test('the whisper says who it is from', () => {
 	assert.equal(whisperText('Abdalla', 'ازيك'), 'من Abdalla: ازيك');
 	assert.equal(whisperText('  ', 'ازيك'), 'من حد: ازيك');
 	assert.equal(whisperText(undefined, 'نص'), 'من حد: نص');
+});
+
+test('only one whisper waits at a time', () => {
+	const pending = new PendingWhisper({ ttlMs: 5000 });
+	pending.start({ chatJid: 'g@g.us', target: '111@lid' });
+	const replaced = pending.start({ chatJid: 'g@g.us', target: '222@lid' });
+	assert.equal(replaced.target, '111@lid');
+	assert.equal(pending.peek().target, '222@lid');
+	assert.equal(pending.take().target, '222@lid');
+	assert.equal(pending.peek(), null);
+});
+
+test('a whisper expires, and cancelling works', async () => {
+	let expired = null;
+	const pending = new PendingWhisper({ ttlMs: 40, onExpire: (entry) => { expired = entry; } });
+	pending.start({ chatJid: 'g@g.us', target: '111@lid' });
+	assert.equal(pending.cancel(), true);
+	assert.equal(pending.peek(), null);
+	assert.equal(pending.cancel(), false);
+	pending.start({ chatJid: 'g@g.us', target: '222@lid' });
+	await new Promise((resolve) => setTimeout(resolve, 90));
+	assert.equal(expired?.target, '222@lid');
+	assert.equal(pending.peek(), null);
+});
+
+test('the cancel words are recognised however he types them', () => {
+	const cancel = /^(الغاء|الغي|cancel)$/;
+	for (const word of ['الغاء', 'إلغاء', 'الغي', 'cancel']) {
+		assert.equal(cancel.test(normalizeArabic(word)), true, word);
+	}
+	assert.equal(cancel.test(normalizeArabic('شغل اغنية')), false);
 });

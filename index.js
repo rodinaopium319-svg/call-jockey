@@ -5,13 +5,13 @@ import makeWASocket, { Browsers, DisconnectReason, useMultiFileAuthState } from 
 import { createCallManager } from 'baileys-voip';
 import { callJid, config, jidFor, numberFromJid } from './config.js';
 import { log } from './logger.js';
-import { TrackQueue } from './queue.js';
+import { TrackQueue, normalizeArabic } from './queue.js';
 import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
 import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
-import { buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
+import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, senderJids } from './access.js';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
@@ -37,6 +37,13 @@ function extractText(message) {
 		|| message.videoMessage?.caption
 		|| '';
 }
+
+/** The whisper that is waiting for its text, sent privately. */
+const pendingWhisper = new PendingWhisper({
+	onExpire: () => {
+		void sendDm('الهمسة اتلغت، عدّت خمس دقايق.');
+	},
+});
 
 /** Promotions, per group, kept on the volume. */
 const perms = new Permissions(config.permsFile);
@@ -162,6 +169,9 @@ async function handleMessage(message) {
 	if (!message?.message || !message.key) return;
 	if (sentIds.has(message.key.id)) return;
 	const text = extractText(message.message);
+	if (!String(message.key.remoteJid ?? '').endsWith('@g.us') && pendingWhisper.peek()) {
+		if (await consumePendingWhisper({ text, message })) return;
+	}
 	const command = parseSpokenCommand(text) ?? parseCommand(text, config.prefix);
 	if (!command) return;
 	const chatJid = message.key.remoteJid;
@@ -195,6 +205,7 @@ async function handleMessage(message) {
 			text: command.query,
 			quoted: quotedFrom(message.message),
 			senderName: message.pushName?.trim() || senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean)[0] || 'حد',
+			senderIds: senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean),
 		});
 		return;
 	}
@@ -389,38 +400,93 @@ async function runSendCommand({ chatJid, query }) {
  * devices are encrypted for. Nobody else in the group is named in the stanza, so nobody else gets
  * anything to decrypt. Failures go back to the owner privately, never to the group.
  */
-async function runWhisperCommand({ chatJid, text, quoted, senderName }) {
+/**
+ * Delivers a whisper: a group message only the replied-to person can read.
+ *
+ * The text goes out through relayMessage with `groupDirectReceivers`, so only that participant's
+ * devices are encrypted for. Nobody else in the group is named in the stanza, so nobody else gets
+ * anything to decrypt. Failures go back to the owner privately, never to the group.
+ */
+async function deliverWhisper({ chatJid, target, quoted, senderName, text }) {
 	const sock = session?.sock;
 	if (!sock?.relayMessage) return;
+	const messageId = whisperMessageId(sock.user?.id);
+	const body = whisperText(senderName, text);
+	const preview = body.length > 40 ? `${body.slice(0, 40)}...` : body;
+	log.info(`[whisper] sending "${preview}" to ${target} in ${chatJid}`);
+	try {
+		await sock.relayMessage(chatJid, buildWhisperProto(body, quoted), {
+			messageId,
+			groupDirectReceivers: [target],
+		});
+		rememberSent(messageId);
+		log.info(`[whisper] delivered ${messageId} to ${target} only`);
+	} catch (error) {
+		log.warn(`[whisper] failed to ${target} in ${chatJid}: ${error?.message ?? error}`);
+		await sendDm(`مقدرتش أهمس: ${whisperFailureReason(error)}`);
+	}
+}
+
+/**
+ * The whisper command.
+ *
+ * With text it sends straight away (the old way). Without text it only remembers who the whisper is
+ * for and asks for the words privately, because typing them in the group would show them to the
+ * whole group before the whisper ever leaves.
+ */
+async function runWhisperCommand({ chatJid, text, quoted, senderName, senderIds }) {
 	if (!String(chatJid ?? '').endsWith('@g.us')) {
 		log.info('[whisper] not a group, telling the owner');
 		await sendDm('الهمس في الجروبات بس.');
 		return;
 	}
-	if (!text) {
-		await sendDm('اكتب النص بعد الكلمة: اهمس <النص>، أو في السطر اللي بعده.');
+	if (!quoted) {
+		await sendDm('اعمل رد على رسالة الشخص اللي عايز تهمسله، وبعدين اكتب اهمس.');
 		return;
 	}
-	if (!quoted) {
-		await sendDm('اعمل رد على رسالة الشخص اللي عايز تهمسله، وبعدين اكتب اهمس <النص>.');
+	if (text) {
+		await deliverWhisper({ chatJid, target: quoted.participant, quoted, senderName, text });
 		return;
 	}
 
-	const messageId = whisperMessageId(sock.user?.id);
-	const body = whisperText(senderName, text);
-	const preview = body.length > 40 ? `${body.slice(0, 40)}...` : body;
-	log.info(`[whisper] sending "${preview}" to ${quoted.participant} in ${chatJid}`);
-	try {
-		await sock.relayMessage(chatJid, buildWhisperProto(body, quoted), {
-			messageId,
-			groupDirectReceivers: [quoted.participant],
-		});
-		rememberSent(messageId);
-		log.info(`[whisper] delivered ${messageId} to ${quoted.participant} only`);
-	} catch (error) {
-		log.warn(`[whisper] failed to ${quoted.participant} in ${chatJid}: ${error?.message ?? error}`);
-		await sendDm(`مقدرتش أهمس: ${whisperFailureReason(error)}`);
+	const meta = await groupInfo(chatJid);
+	const groupName = meta?.subject ?? chatJid;
+	const previous = pendingWhisper.start({
+		chatJid,
+		groupName,
+		target: quoted.participant,
+		quoted,
+		senderName,
+		senderIds,
+	});
+	log.info(`[whisper] waiting for the text, for ${quoted.participant} in ${chatJid}`);
+	const who = quoted.participant.split('@')[0];
+	const replaced = previous ? 'استبدلت الهمسة اللي قبل كده. ' : '';
+	await sendDm(`${replaced}تمام. جروب "${groupName}"، للشخص ${who}. اكتب الرسالة هنا، أو الغاء لو غيرت رأيك.`);
+}
+
+/** Uses the next private message as the whisper text, if one is waiting. */
+async function consumePendingWhisper({ text, message }) {
+	const entry = pendingWhisper.peek();
+	if (!entry) return false;
+	const trimmed = String(text ?? '').trim();
+	if (!trimmed) return false;
+	const mine = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
+	if (entry.senderIds?.length && !mine.some((id) => entry.senderIds.includes(id))) return false;
+	if (/^(الغاء|الغي|cancel)$/.test(normalizeArabic(trimmed))) {
+		pendingWhisper.cancel();
+		log.info('[whisper] cancelled by the owner');
+		await sendDm('تمام، لغيت الهمسة.');
+		return true;
 	}
+	// A real command keeps its meaning: run it, and leave the whisper waiting.
+	if (parseSpokenCommand(trimmed) || parseCommand(trimmed, config.prefix)) return false;
+
+	const taken = pendingWhisper.take();
+	if (!taken) return false;
+	log.info(`[whisper] got the text privately (${trimmed.length} chars) for ${taken.target}`);
+	await deliverWhisper({ ...taken, text: trimmed });
+	return true;
 }
 
 /** Sends a message to the chat that last asked for something. Used for failures nobody is waiting on. */
