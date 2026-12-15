@@ -13,7 +13,7 @@ import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { GroupSettings } from './groupSettings.js';
 import { imageToSticker, videoSound, videoToSticker } from './stickers.js';
-import { menuTop, sectionButtons, sectionFromReply, sectionRows, sectionText } from './menu.js';
+import { menuTop, menuRows, menuButtons, sectionBody, sectionButtons, sectionFromReply, sectionRows, sectionText } from './menu.js';
 import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
 import { stickerProbe } from './stickerProbe.js';
 import { runHeavy } from './heavy.js';
