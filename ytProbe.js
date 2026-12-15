@@ -42,6 +42,42 @@ const errorLine = (text) => {
 	return line ? line.slice(0, 220) : '';
 };
 
+const SONGS = [
+	'مهرجان بدأت الحرب علي الاخصام',
+	'عمرو دياب تملي معاك',
+	'تامر حسني صح صح',
+	'محمد رمضان بام بام',
+	'شيرين عبد الوهاب كده',
+	'كايروكي واقفين',
+	'مسار اجباري خليك',
+	'ام كلثوم انت عمري',
+	'عبد الحليم حافظ اهواك',
+	'فيروز نسم علينا الهوا',
+];
+
+/** Ten real searches and ten real downloads, so the answer is a count and not an impression. */
+export async function ytMeasure() {
+	const rows = [];
+	for (const song of SONGS) {
+		const found = await run(['--js-runtimes', 'node', '--no-warnings', '--flat-playlist', '--print', '%(id)s|%(title)s', `ytsearch1:${song}`], 45_000);
+		const first = found.out.split('\n').filter(Boolean)[0] ?? '';
+		const [id, title] = first.split('|');
+		if (!id) {
+			rows.push({ song, search: false, error: errorLine(found.err) });
+			log.info(`[ytprobe] "${song}": search failed ${errorLine(found.err)}`);
+			continue;
+		}
+		const startedAt = Date.now();
+		const got = await run(['--js-runtimes', 'node', '--no-warnings', '--no-playlist', '-f', 'bestaudio/best', '-o', '-', `https://www.youtube.com/watch?v=${id}`], 90_000);
+		const ok = got.code === 0 && got.out.length > 100_000;
+		rows.push({ song, id, title: (title ?? '').slice(0, 60), search: true, ok, kb: Math.round(got.out.length / 1024), seconds: Math.round((Date.now() - startedAt) / 1000), error: ok ? '' : errorLine(got.err) });
+		log.info(`[ytprobe] "${song}" -> ${ok ? 'downloaded' : 'refused'} ${Math.round(got.out.length / 1024)} KB in ${Math.round((Date.now() - startedAt) / 1000)}s ${ok ? '' : errorLine(got.err)}`);
+	}
+	const ok = rows.filter((row) => row.ok).length;
+	log.info(`[ytprobe] result: ${ok}/${rows.length} downloaded from YouTube`);
+	return { at: new Date().toISOString(), ok, total: rows.length, rows };
+}
+
 export async function ytProbe({ videoId = 'dQw4w9WgXcQ', query = 'اغنية' } = {}) {
 	const results = { at: new Date().toISOString(), videoId, query, search: null, clients: [] };
 
@@ -82,7 +118,7 @@ let finished = false;
 
 export function ytProbeState() {
 	if (finished) return { done: true, result: lastResult };
-	if (!running) running = ytProbe().then((result) => {
+	if (!running) running = ytMeasure().then((result) => {
 		lastResult = result;
 		return result;
 	}).catch((error) => {
