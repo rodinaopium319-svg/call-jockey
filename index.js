@@ -439,14 +439,35 @@ async function stickerFrom({ chatJid, source, kind, replyTo }) {
 		// A moving sticker carries the video's own sound when it has one, which is what WhatsApp
 		// shows with the speaker icon on a sound sticker.
 		const sound = kind === 'image' ? null : await videoSound(media);
-		const content = sound ? { sticker, sound } : { sticker };
-		const sent = await session.sock.sendMessage(chatJid, content, { quoted: replyTo });
+		let sent = null;
+		try {
+			sent = await session.sock.sendMessage(chatJid, sound ? { sticker, sound } : { sticker }, { quoted: replyTo });
+		} catch (error) {
+			// A sound WhatsApp will not take must never cost him the sticker itself.
+			log.warn(`[sticker] WhatsApp refused the sticker with its sound, sending it silent: ${error?.message ?? error}`);
+			sent = await session.sock.sendMessage(chatJid, { sticker }, { quoted: replyTo });
+		}
 		rememberSent(sent?.key?.id);
 		log.info(`[sticker] sent a ${kind === 'image' ? 'still' : 'moving'} sticker (${Math.round(sticker.length / 1024)} KB${sound ? `, sound ${Math.round(sound.length / 1024)} KB` : ', silent'}) to ${chatJid}`);
 	} catch (error) {
 		log.warn(`[sticker] failed: ${error?.message ?? error}`);
+		await replyIn(chatJid, replyTo, `مقدرتش أطلع الاستيكر: ${error?.message ?? 'حصلت مشكلة'}`);
 	}
 	return true;
+}
+
+/** Gives up on a conversion that takes too long, and says so, instead of going quiet. */
+async function withTimeout(work, chatJid, message, ms = 75_000) {
+	let timer = null;
+	const timeout = new Promise((resolve) => {
+		timer = setTimeout(() => resolve('timeout'), ms);
+	});
+	const result = await Promise.race([work.then(() => 'done'), timeout]);
+	clearTimeout(timer);
+	if (result === 'timeout') {
+		log.warn(`[sticker] conversion took longer than ${Math.round(ms / 1000)}s and was given up on`);
+		await replyIn(chatJid, message, 'الفيديو ده تقيل عليّا، جرب حاجة أقصر من ٦ ثواني.');
+	}
 }
 
 /** The media inside a message: an image, a video, or nothing. */
@@ -481,6 +502,8 @@ async function maybeSendSticker({ message, chatJid }) {
 async function runStickerCommand({ chatJid, message }) {
 	const quoted = quotedFrom(message.message);
 	const quotedMedia = quoted ? mediaIn(quoted.message) : null;
+	// A video takes a few seconds to cut and encode; say so instead of leaving him waiting.
+	if (quotedMedia?.kind === 'video') await replyIn(chatJid, message, 'بستنى شوية، بجهز الاستيكر...');
 	if (quotedMedia) {
 		const source = {
 			key: {
@@ -492,7 +515,7 @@ async function runStickerCommand({ chatJid, message }) {
 			message: quoted.message,
 		};
 		log.info(`[sticker] using the ${quotedMedia.kind} he replied to`);
-		await stickerFrom({ chatJid, source, kind: quotedMedia.kind, replyTo: message });
+		await withTimeout(stickerFrom({ chatJid, source, kind: quotedMedia.kind, replyTo: message }), chatJid, message);
 		return;
 	}
 	const own = mediaIn(message.message);

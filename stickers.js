@@ -179,8 +179,13 @@ export async function videoToSticker(buffer) {
 	return null;
 }
 
-/** WhatsApp plays a sticker's sound only as Ogg Opus or MP4/M4A, at most 30 seconds and 1 MB. */
-const SOUND_SECONDS = 30;
+/**
+ * The sound is cut to the sticker's own length, which is what WhatsApp plays anyway.
+ *
+ * WhatsApp's own limit is 30 seconds, but a sticker is six, and a sound longer than the sticker is
+ * refused by the library's duration check: cutting to six keeps the two in step and is faster.
+ */
+const SOUND_SECONDS = MAX_SECONDS;
 const SOUND_MAX_BYTES = 1000 * 1024;
 
 /**
