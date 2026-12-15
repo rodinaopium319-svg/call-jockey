@@ -24,6 +24,8 @@ export class GroupSettings {
 				const clean = {};
 				if (settings.linksBlocked) clean.linksBlocked = true;
 				if (settings.contactsBlocked) clean.contactsBlocked = true;
+				const sweepAllowed = [].concat(settings.sweepAllowed ?? []).map((id) => String(id ?? '').trim()).filter(Boolean);
+				if (sweepAllowed.length > 0) clean.sweepAllowed = sweepAllowed;
 				const kicked = [].concat(settings.kicked ?? []).map((id) => String(id ?? '').trim()).filter(Boolean);
 				if (kicked.length > 0) clean.kicked = kicked;
 				if (Object.keys(clean).length > 0) this.groups.set(String(group), clean);
@@ -86,6 +88,55 @@ export class GroupSettings {
 		await this.save();
 		log.info(`[groups] contacts blocker ${on ? 'on' : 'off'} in ${group}`);
 		return true;
+	}
+
+	/** The people the owner let use «صفي» in this group, by id. */
+	sweepAllowed(groupJid) {
+		return [...(this.groups.get(String(groupJid ?? ''))?.sweepAllowed ?? [])];
+	}
+
+	isSweepAllowed(groupJid, id) {
+		return this.sweepAllowed(groupJid).includes(String(id ?? '').trim());
+	}
+
+	/** Adds ids to the sweep list of one group; returns the ones that were new. */
+	async addSweepAllowed(groupJid, ids) {
+		await this.ready;
+		const group = String(groupJid ?? '');
+		const clean = [].concat(ids ?? []).map((id) => String(id ?? '').trim()).filter(Boolean);
+		if (!group || clean.length === 0) return [];
+		const current = { ...(this.groups.get(group) ?? {}) };
+		const list = new Set(current.sweepAllowed ?? []);
+		const added = clean.filter((id) => !list.has(id));
+		if (added.length === 0) return [];
+		for (const id of added) list.add(id);
+		current.sweepAllowed = [...list];
+		this.groups.set(group, current);
+		await this.save();
+		log.info(`[groups] sweep allowed for ${added.length} id(s) in ${group}`);
+		return added;
+	}
+
+	/** Removes ids from the sweep list, or the whole list when no ids are given. */
+	async removeSweepAllowed(groupJid, ids) {
+		await this.ready;
+		const group = String(groupJid ?? '');
+		if (!group) return 0;
+		const current = { ...(this.groups.get(group) ?? {}) };
+		const list = new Set(current.sweepAllowed ?? []);
+		const before = list.size;
+		const clean = [].concat(ids ?? []).map((id) => String(id ?? '').trim()).filter(Boolean);
+		if (clean.length === 0) list.clear();
+		else for (const id of clean) list.delete(id);
+		const removed = before - list.size;
+		if (removed === 0) return 0;
+		if (list.size === 0) delete current.sweepAllowed;
+		else current.sweepAllowed = [...list];
+		if (Object.keys(current).length === 0) this.groups.delete(group);
+		else this.groups.set(group, current);
+		await this.save();
+		log.info(`[groups] sweep removed for ${removed} id(s) in ${group}`);
+		return removed;
 	}
 
 	/** Everyone the bot removed from this group, so it can remove them again if they come back. */

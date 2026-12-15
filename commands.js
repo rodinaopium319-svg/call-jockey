@@ -11,6 +11,10 @@ export function parseCommand(text, prefix = '!') {
 
 /** Two-word phrases first: "رفع مشرف @someone". */
 const SPOKEN_PAIRS = new Map([
+	['تفعيل صلاحيات الهكر', 'hackGrant'],
+	['الغاء صلاحيات الهكر', 'hackRevoke'],
+	['الغاء صلاحيه الهكر', 'hackRevoke'],
+	['تفعيل صلاحيه الهكر', 'hackGrant'],
 	['رفع مشرف', 'promote'],
 	['شيل مشرف', 'demote'],
 	['مسح مشرف', 'demote'],

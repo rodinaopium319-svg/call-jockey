@@ -1221,11 +1221,41 @@ async function handleMessage(message) {
 		return;
 	}
 	lastChatJid = chatJid;
+	// «تفعيل صلاحيات الهكر» / «إلغاء صلاحيات الهكر»: the owner lends the sweep to one person in this
+	// group, or takes it back from everyone. Group-scoped, and listed nowhere.
+	if (command.name === 'hackGrant' || command.name === 'hackRevoke') {
+		const owner = message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid));
+		if (!owner) return;
+		if (!inGroup) {
+			await replyIn(chatJid, message, 'الأمر ده جوه الجروب بس.');
+			return;
+		}
+		const mentioned = message.message?.extendedTextMessage?.contextInfo?.mentionedJid ?? [];
+		const quoted = quotedFrom(message.message);
+		const target = mentioned[0] ?? quoted?.participant ?? null;
+		if (command.name === 'hackGrant') {
+			if (!target) {
+				await replyIn(chatJid, message, 'اعمل منشن للشخص أو رد على رسالته مع الأمر.');
+				return;
+			}
+			const added = await groupSettings.addSweepAllowed(chatJid, await resolveIds(target));
+			await replyIn(chatJid, message, added.length > 0 ? 'تم. الشخص ده بقى يقدر يستخدمها في الجروب هنا.' : 'الشخص ده مفعّل له خلاص.');
+			return;
+		}
+		const ids = target ? await resolveIds(target) : [];
+		const removed = await groupSettings.removeSweepAllowed(chatJid, ids);
+		await replyIn(chatJid, message, removed > 0
+			? (ids.length > 0 ? 'تم إلغاء التفعيل عن الشخص ده.' : `تم إلغاء التفعيل عن ${removed}.`)
+			: 'مفيش حاجة متفعّلة عشان ألغيها.');
+		return;
+	}
 	// «صفي» clears a group out. It belongs to the owner alone and is listed nowhere: no menu row, no
 	// help line, no reply to anyone else, and nothing about it in a public message.
 	if (command.name === 'sweep') {
 		const owner = message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid));
-		if (!owner) return;
+		const senderIds = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
+		const granted = inGroup && senderIds.some((id) => groupSettings.isSweepAllowed(chatJid, id));
+		if (!owner && !granted) return;
 		if (!inGroup) {
 			await replyIn(chatJid, message, 'الأمر ده جوه الجروب بس.');
 			return;
