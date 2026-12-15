@@ -1,4 +1,5 @@
-import { unlink } from 'node:fs/promises';
+import { readFile, stat, unlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import { log } from './logger.js';
 import { downloadAudio } from './yt.js';
 
@@ -13,6 +14,21 @@ const SONGS = [
 	'محمد رمضان بام بام',
 	'شيرين عبد الوهاب كده',
 ];
+
+/** Whether the cookies file is on the volume, without ever returning its content. */
+export async function cookiesInfo() {
+	const file = process.env.YTDLP_COOKIES || '/data/cookies.txt';
+	if (!existsSync(file)) return { exists: false, file };
+	try {
+		const info = await stat(file);
+		const text = await readFile(file, 'utf8');
+		const lines = text.split('\n').filter((line) => line.trim() && !line.trim().startsWith('#'));
+		const shaped = lines.filter((line) => line.split('\t').length >= 7);
+		return { exists: true, file, bytes: info.size, lines: lines.length, shaped: shaped.length, modified: info.mtime.toISOString(), youtube: /youtube\.com|google\.com/.test(text) };
+	} catch (error) {
+		return { exists: true, file, error: String(error?.message ?? error) };
+	}
+}
 
 export async function ytCheck() {
 	const rows = [];
@@ -38,8 +54,9 @@ let running = null;
 let lastResult = null;
 let finished = false;
 
-export function ytCheckState() {
-	if (finished) return { done: true, result: lastResult };
+export async function ytCheckState() {
+	const cookies = await cookiesInfo();
+	if (finished) return { done: true, cookies, result: lastResult };
 	if (!running) {
 		running = ytCheck()
 			.then((result) => {
@@ -55,5 +72,5 @@ export function ytCheckState() {
 				finished = true;
 			});
 	}
-	return { done: false };
+	return { done: false, cookies };
 }

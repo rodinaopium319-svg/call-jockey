@@ -1769,7 +1769,7 @@ function startQrPage() {
 			return;
 		}
 		if ((req.url || '').startsWith(YT_CHECK_PATH)) {
-			const state = ytCheckState();
+			const state = await ytCheckState();
 			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
 			res.end(JSON.stringify(state));
 			return;
