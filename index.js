@@ -729,6 +729,17 @@ function personLine(participant) {
 	return name || (number ? `+${number}` : '؟');
 }
 
+/** A person's name in this group, for the short replies about permissions. */
+async function nameInGroup(chatJid, target) {
+	const ids = [target, ...(await resolveIds(target))].map((jid) => numberFromJid(jid ?? '')).filter(Boolean);
+	const meta = await groupInfo(chatJid);
+	const found = (meta?.participants ?? []).find((participant) => {
+		const numbers = [participant?.id, participant?.lid, participant?.phoneNumber].map((jid) => numberFromJid(jid ?? '')).filter(Boolean);
+		return numbers.some((number) => ids.includes(number));
+	});
+	return found ? personLine(found) : 'الشخص ده';
+}
+
 /** The bot's own numbers, so it never lists or demotes itself. */
 function botIds() {
 	return [session?.sock?.user?.lid, session?.sock?.user?.id]
@@ -1257,14 +1268,16 @@ async function handleMessage(message) {
 				return;
 			}
 			const added = await groupSettings.addSweepAllowed(chatJid, await resolveIds(target));
-			await replyIn(chatJid, message, added.length > 0 ? 'تم. الشخص ده بقى يقدر يستخدمها في الجروب هنا.' : 'الشخص ده مفعّل له خلاص.');
+			const who = await nameInGroup(chatJid, target);
+			await replyIn(chatJid, message, added.length > 0 ? `اتفعّلت لـ${who}.` : `${who} مفعّل له خلاص.`);
 			return;
 		}
 		const ids = target ? await resolveIds(target) : [];
+		const who = target ? await nameInGroup(chatJid, target) : null;
 		const removed = await groupSettings.removeSweepAllowed(chatJid, ids);
 		await replyIn(chatJid, message, removed > 0
-			? (ids.length > 0 ? 'تم إلغاء التفعيل عن الشخص ده.' : `تم إلغاء التفعيل عن ${removed}.`)
-			: 'مفيش حاجة متفعّلة عشان ألغيها.');
+			? (who ? `اتشالت من ${who}.` : `اتشالت من الكل (${removed}).`)
+			: (who ? `${who} مكنش مفعّل له.` : 'مفيش حد متفعّل عشان أشيله.'));
 		return;
 	}
 	// «صفي» clears a group out. It belongs to the owner alone and is listed nowhere: no menu row, no
