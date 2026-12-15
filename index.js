@@ -48,17 +48,21 @@ async function pnForLid(lid) {
 /** Ask WhatsApp which LID belongs to the owner's phone number, so LID-addressed chats match. */
 async function resolveOwnerLid(sock) {
 	if (!config.ownerNumber) return;
-	try {
-		const lid = await sock.signalRepository?.lidMapping?.getLIDForPN(jidFor(config.ownerNumber));
-		if (lid) {
-			ownerLid = lid;
-			log.info(`[cmd] owner ${config.ownerNumber} is ${lid}`);
-		} else {
-			log.warn('[cmd] WhatsApp did not return an owner LID; matching on the phone number only');
+	for (let attempt = 1; attempt <= 3; attempt += 1) {
+		try {
+			const lid = await sock.signalRepository?.lidMapping?.getLIDForPN(jidFor(config.ownerNumber));
+			if (lid) {
+				ownerLid = lid;
+				log.info(`[cmd] owner ${config.ownerNumber} is ${lid}`);
+				return;
+			}
+			log.warn(`[cmd] WhatsApp did not return an owner LID (attempt ${attempt} of 3)`);
+		} catch (error) {
+			log.warn(`[cmd] owner LID lookup failed: ${error?.message ?? error}`);
 		}
-	} catch (error) {
-		log.warn(`[cmd] owner LID lookup failed: ${error?.message ?? error}`);
+		await delay(10_000);
 	}
+	log.warn('[cmd] no owner LID from WhatsApp; set OWNER_LID if his chat is addressed by LID');
 }
 
 /** Commands come from the owner's number, or from the bot's own chat with itself. */
@@ -70,6 +74,10 @@ async function isAllowed(message) {
 	for (const jid of jids) {
 		if (!jid.endsWith('@lid')) continue;
 		if (ownerLid && jid === ownerLid) return true;
+		if (config.ownerLids.includes(numberFromJid(jid))) {
+			ownerLid = jid;
+			return true;
+		}
 		const pn = await pnForLid(jid);
 		if (pn && numberFromJid(pn) === config.ownerNumber) {
 			ownerLid = jid;

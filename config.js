@@ -28,6 +28,11 @@ export const config = {
 	targetNumber: digits(process.env.TARGET_NUMBER) || digits(process.env.OWNER_NUMBER),
 	/** Only this number can send commands (the bot's own chat with itself also works). */
 	ownerNumber: digits(process.env.OWNER_NUMBER),
+	/** Extra ids that also count as the owner: WhatsApp sometimes addresses his chat by LID, not by phone number. */
+	ownerLids: String(process.env.OWNER_LID || '')
+		.split(',')
+		.map((value) => digits(value))
+		.filter(Boolean),
 	prefix: process.env.COMMAND_PREFIX || '!',
 	/** Ask WhatsApp for an 8-character pairing code instead of scanning the QR. Off by default. */
 	pairWithCode: bool(process.env.PAIR_WITH_CODE, false),
