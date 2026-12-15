@@ -25,7 +25,6 @@ const SPOKEN_PAIRS = new Map([
 	['فتح روابط', 'linksOff'],
 	['اقفل مانع الروابط', 'linksOff'],
 	['اقفل مانع روابط', 'linksOff'],
-	['صفي', 'sweep'],
 	['منع جهات الاتصال', 'contactsOn'],
 	['منع الجهات الاتصال', 'contactsOn'],
 	['منع الجهات اتصال', 'contactsOn'],
@@ -62,6 +61,7 @@ const SPOKEN_PAIRS = new Map([
 
 /** The words he actually types, with or without the "!". */
 const SPOKEN = new Map([
+	['صفي', 'sweep'],
 	['شغل', 'play'],
 	['شغلي', 'play'],
 	['play', 'play'],
