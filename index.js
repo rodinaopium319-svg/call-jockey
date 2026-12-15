@@ -435,6 +435,15 @@ async function sendTiktok({ chatJid, message, url }) {
 	}
 }
 
+/** A quick heart on the command itself, so he can see it landed. Never blocks the command. */
+async function reactReceived(chatJid, message) {
+	try {
+		await session?.sock?.sendMessage(chatJid, { react: { text: '♥', key: message.key } });
+	} catch (error) {
+		log.warn(`[react] could not react in ${chatJid}: ${error?.message ?? error}`);
+	}
+}
+
 /** Sends a short line in the chat, as a reply to the command when we have one. */
 async function replyIn(chatJid, message, text) {
 	if (!session?.sock || !text) return;
@@ -829,6 +838,7 @@ async function handleMessage(message) {
 		const link = tiktokUrlIn(text);
 		if (link && !message.key.fromMe && (await isAllowed(message))) {
 			log.info(`[tiktok] link from ${sender} in ${inGroup ? chatJid : 'direct'}`);
+			void reactReceived(chatJid, message);
 			if (await sendTiktok({ chatJid, message, url: link })) return;
 		}
 	}
@@ -850,6 +860,7 @@ async function handleMessage(message) {
 		return;
 	}
 	lastChatJid = chatJid;
+	void reactReceived(chatJid, message);
 	log.info(`[cmd] ${command.name}${command.query ? ` ${command.query}` : ''} from ${sender || 'owner'} in ${inGroup ? chatJid : 'direct'}`);
 	const context = {
 		isOwner: message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid)),
