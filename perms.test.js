@@ -144,3 +144,19 @@ test('only the owner can promote, and a promotion is written for that group', as
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+test('revoking takes effect on the same running instance, at once', async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'perms-'));
+	const file = path.join(dir, 'permissions.json');
+	const perms = new Permissions(file);
+	await perms.ready;
+	const group = '120363414952595957@g.us';
+	const other = '120363435199424835@g.us';
+	await perms.add(group, ['34416445419739']);
+	assert.equal(perms.has(group, '34416445419739'), true);
+	await perms.remove(group, ['34416445419739']);
+	assert.equal(perms.has(group, '34416445419739'), false);
+	assert.equal(perms.hasAnywhere('34416445419739'), false);
+	assert.equal(perms.has(other, '34416445419739'), false);
+	await rm(dir, { recursive: true, force: true });
+});

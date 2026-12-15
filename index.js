@@ -83,6 +83,12 @@ async function resolveOwnerLid(sock) {
 	log.warn('[cmd] no owner LID from WhatsApp; set OWNER_LID if his chat is addressed by LID');
 }
 
+/** True when this message is the owner's own, in any chat. */
+function isOwnerChat(message) {
+	if (message?.key?.fromMe) return true;
+	return senderJids(message).some((jid) => isOwnerId(jid, ownerLid));
+}
+
 /**
  * Who may command the bot.
  *
@@ -251,6 +257,11 @@ async function handleMessage(message) {
 	const sender = senderJids(message).map((jid) => numberFromJid(jid)).join('/');
 	if (!(await isAllowed(message))) {
 		log.info(`[cmd] ignoring "${command.name}" from ${sender || chatJid} in ${inGroup ? chatJid : 'direct'}`);
+		return;
+	}
+	if (!inGroup && !isOwnerChat(message)) {
+		// A promoted person's private chat with the bot carries the whisper text and nothing else.
+		log.info(`[cmd] ignoring "${command.name}" from ${sender} in a private chat: only whisper text is taken there`);
 		return;
 	}
 	if (!session?.dj) {
@@ -543,6 +554,19 @@ async function runWhisperCommand({ chatJid, text, quoted, senderName, senderIds,
 	await sendDm(`${replaced}تمام. جروب "${groupName}"، للشخص ${who}. اكتب الرسالة هنا، أو الغاء لو غيرت رأيك.`, dmJid);
 }
 
+/**
+ * Whether this person may whisper where they asked, right now.
+ *
+ * The owner everywhere; anyone else only in a group he is promoted in at this moment, so removing
+ * someone stops his whisper immediately instead of at the next restart.
+ */
+function mayWhisper(entry) {
+	const ids = (entry.senderIds ?? []).map((id) => String(id ?? '').trim()).filter(Boolean);
+	if (ids.some((id) => config.ownerLids.includes(id))) return true;
+	if (entry.dmJid && isOwnerId(entry.dmJid, ownerLid)) return true;
+	return ids.some((id) => perms.has(entry.chatJid, id));
+}
+
 /** Uses the next private message as the whisper text, if one is waiting. */
 async function consumePendingWhisper({ text, message }) {
 	const { keys } = whisperKeysFor(message);
@@ -561,6 +585,13 @@ async function consumePendingWhisper({ text, message }) {
 
 	const taken = pendingWhisper.take(keys[0]);
 	if (!taken) return false;
+	// Losing the promotion takes effect now, not at the next restart: a whisper waiting from before
+	// the owner removed him does not go out.
+	if (!mayWhisper(taken)) {
+		log.info(`[whisper] dropped ${taken.dmJid}'s whisper: not allowed in ${taken.chatJid} any more`);
+		await sendDm('مش مسموحلك أهمس في الجروب ده خلاص، ومسحت الهمسة.', taken.dmJid);
+		return true;
+	}
 	log.info(`[whisper] got the text privately (${trimmed.length} chars) from ${taken.dmJid} for ${taken.target}`);
 	await deliverWhisper({ ...taken, text: trimmed, notifyJid: taken.dmJid });
 	return true;
