@@ -278,36 +278,29 @@ function menuIsOpen(key) {
 }
 
 /**
- * The menu: his clip, his name, and the sections by number, in one message.
+ * Sends one screen, trying the three shapes in the order WhatsApp is likely to take them.
  *
- * WhatsApp decides whether an account may send real buttons, and it refuses without warning, so the
- * three shapes are tried in order and the first one it takes is remembered: a native single-select
- * list, then reply buttons, then the same menu as plain text under the clip. Every refusal is logged
- * with WhatsApp's own words, so it is clear which one worked and which did not.
+ * The shape that worked last time is tried first, so after the first menu every screen goes out the
+ * same way. A refusal is logged with WhatsApp's own words and the next shape is tried.
  */
-async function runMenuCommand({ chatJid, message, senderIds }) {
-	if (!session?.sock) return;
-	const key = menuKey(chatJid, senderIds);
-	rememberMenu(key);
-	const body = menuTop();
-	const video = { url: MENU_VIDEO };
-
+async function sendShaped({ chatJid, message, video, body, footer, rows, buttons, plain }) {
+	if (!session?.sock) return false;
 	const attempts = [
 		['interactive', () => ({
 			interactive: {
-				header: { title: 'عبودي', video },
+				...(video ? { header: { title: 'عبودي', video } } : {}),
 				body,
-				footer: 'عبودي · اختار رقم',
-				nativeFlow: { buttons: [{ type: 'single_select', title: 'الأقسام', sections: [{ title: 'عبودي', rows: sectionRows() }] }] },
+				footer,
+				nativeFlow: { buttons: [{ type: 'single_select', title: 'اختار', sections: [{ title: 'عبودي', rows }] }] },
 			},
 		})],
 		['replyButtons', () => ({
-			replyButtons: { header: { video }, body, footer: 'عبودي · اختار رقم', buttons: sectionButtons() },
+			replyButtons: { ...(video ? { header: { video } } : {}), body, footer, buttons },
 		})],
-		['caption', () => ({ video, gifPlayback: true, caption: body })],
+		['caption', () => (video ? { video, gifPlayback: true, caption: plain ?? body } : { text: plain ?? body })],
 	];
-
-	const order = menuShape ? [menuShape, ...attempts.map(([name]) => name).filter((name) => name !== menuShape)] : attempts.map(([name]) => name);
+	const names = attempts.map(([name]) => name);
+	const order = menuShape ? [menuShape, ...names.filter((name) => name !== menuShape)] : names;
 	for (const name of order) {
 		const build = attempts.find(([label]) => label === name)?.[1];
 		if (!build) continue;
@@ -316,20 +309,57 @@ async function runMenuCommand({ chatJid, message, senderIds }) {
 			rememberSent(sent?.key?.id);
 			if (menuShape !== name) log.info(`[menu] WhatsApp accepted the "${name}" shape`);
 			menuShape = name;
-			log.info(`[menu] sent the menu as ${name} to ${chatJid}`);
-			return;
+			log.info(`[menu] sent a screen as ${name} to ${chatJid}`);
+			return true;
 		} catch (error) {
 			log.warn(`[menu] WhatsApp refused the "${name}" shape: ${error?.message ?? error}`);
 		}
 	}
-	await replyIn(chatJid, message, 'مقدرتش أبعت المنيو دلوقتي، جرب تاني.');
+	return false;
+}
+
+/** The menu: his clip, his name, and the sections as buttons, in one message. */
+async function runMenuCommand({ chatJid, message, senderIds }) {
+	rememberMenu(menuKey(chatJid, senderIds));
+	const sent = await sendShaped({
+		chatJid,
+		message,
+		video: { url: MENU_VIDEO },
+		body: menuTop(),
+		footer: 'عبودي · اختار رقم',
+		rows: menuRows(),
+		buttons: menuButtons(),
+		plain: menuTop(),
+	});
+	if (!sent) await replyIn(chatJid, message, 'مقدرتش أبعت المنيو دلوقتي، جرب تاني.');
 }
 
 /** Opens the section someone asked for, by number or by pressing a button. */
 async function openMenuSection({ chatJid, message, section }) {
-	const text = sectionText(section);
-	await replyIn(chatJid, message, text);
-	log.info(`[menu] opened section ${section} in ${chatJid}`);
+	const rows = sectionRows(section);
+	if (rows.length > 0) {
+		const sent = await sendShaped({
+			chatJid,
+			message,
+			body: sectionBody(section),
+			footer: 'عبودي',
+			rows,
+			buttons: sectionButtons(section),
+			plain: sectionText(section),
+		});
+		if (sent) {
+			log.info(`[menu] opened section ${section} in ${chatJid}`);
+			return;
+		}
+	}
+	await replyIn(chatJid, message, sectionText(section));
+	log.info(`[menu] opened section ${section} as text in ${chatJid}`);
+}
+
+/** Runs a command that came from a button, through the same path a typed command takes. */
+async function runMenuAction({ chatJid, message, command }) {
+	log.info(`[menu] button ran "${command}" in ${chatJid}`);
+	await handleMessage({ ...message, message: { conversation: command } });
 }
 
 /**
@@ -341,11 +371,18 @@ async function maybeMenuReply({ message, chatJid, text, senderIds }) {
 	const key = menuKey(chatJid, senderIds);
 	const response = getInteractiveResponse(message.message);
 	if (response) {
+		if (!(await isAllowed(message))) return true;
+		const action = commandFromAction(response.id);
+		if (action) {
+			rememberMenu(key);
+			await runMenuAction({ chatJid, message, command: action });
+			return true;
+		}
 		const section = sectionFromReply(response.id);
 		if (section) {
-			if (!(await isAllowed(message))) return true;
 			rememberMenu(key);
-			await openMenuSection({ chatJid, message, section });
+			if (section === '0') await runMenuCommand({ chatJid, message, senderIds });
+			else await openMenuSection({ chatJid, message, section });
 			return true;
 		}
 	}
@@ -353,11 +390,9 @@ async function maybeMenuReply({ message, chatJid, text, senderIds }) {
 	if (!/^[0-6]$/.test(pressed) || !menuIsOpen(key)) return false;
 	if (!(await isAllowed(message))) return true;
 	rememberMenu(key);
-	if (pressed === '0') {
-		await replyIn(chatJid, message, menuTop());
-		return true;
-	}
-	await openMenuSection({ chatJid, message, pressed });
+	// Zero always brings the whole menu back, clip and all, not a text copy of it.
+	if (pressed === '0') await runMenuCommand({ chatJid, message, senderIds });
+	else await openMenuSection({ chatJid, message, section: pressed });
 	return true;
 }
 
