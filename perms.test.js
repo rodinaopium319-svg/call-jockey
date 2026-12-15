@@ -194,6 +194,10 @@ test('the group admin words are read the way he types them', async () => {
 		['رفع ادمن', 'adminUp'],
 		['تنزيل ادمن', 'adminDown'],
 		['شيل ادمن', 'adminDown'],
+		['تنزيل جميع الادمن', 'demoteAll'],
+		['تنزيل كل الادمن', 'demoteAll'],
+		['قائمة المشرفين', 'adminList'],
+		['قائمة الادمن', 'adminList'],
 	];
 	for (const [text, name] of cases) {
 		assert.equal(parseSpokenCommand(text)?.name, name, text);

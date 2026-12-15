@@ -318,6 +318,54 @@ async function replyIn(chatJid, message, text) {
 	}
 }
 
+/** Every group the bot is in, with its metadata, kept for a few minutes. */
+let allGroupsCache = { at: 0, data: {} };
+
+async function allGroups() {
+	if (Date.now() - allGroupsCache.at < 5 * 60_000 && Object.keys(allGroupsCache.data).length > 0) return allGroupsCache.data;
+	try {
+		const data = await session?.sock?.groupFetchAllParticipating?.();
+		if (data && Object.keys(data).length > 0) allGroupsCache = { at: Date.now(), data };
+	} catch (error) {
+		log.warn(`[groups] could not list the bot's groups: ${error?.message ?? error}`);
+	}
+	return allGroupsCache.data;
+}
+
+const groupTitle = (meta, jid) => cleanName(meta?.subject) || String(jid ?? '');
+
+/** A person as one line: the name we have for him, then his number. */
+function personLine(participant) {
+	const number = numberFromJid(participant?.phoneNumber ?? participant?.id ?? participant?.lid ?? '');
+	const name = cleanName(participant?.name) || cleanName(participant?.notify) || cleanName(participant?.verifiedName);
+	if (name && number) return `${name} +${number}`;
+	return name || (number ? `+${number}` : '؟');
+}
+
+/** The bot's own numbers, so it never lists or demotes itself. */
+function botIds() {
+	return [session?.sock?.user?.lid, session?.sock?.user?.id]
+		.filter(Boolean)
+		.map((jid) => numberFromJid(jid))
+		.filter(Boolean);
+}
+
+/** The owner's numbers, so his own admin role is never touched. */
+function ownerIds() {
+	return [config.ownerNumber, ...config.ownerLids].filter(Boolean);
+}
+
+/** Does this participant answer to what he typed: a number, or part of a name? */
+function matchesPerson(participant, target) {
+	const wanted = String(target ?? '').trim();
+	if (!wanted) return false;
+	const numbers = [participant?.id, participant?.lid, participant?.phoneNumber].map((jid) => numberFromJid(jid ?? '')).filter(Boolean);
+	if (/^[0-9]{6,}$/.test(wanted)) return numbers.some((number) => number.endsWith(wanted) || wanted.endsWith(number));
+	const needle = normalizeArabic(wanted);
+	const names = [participant?.name, participant?.notify, participant?.verifiedName].map((value) => normalizeArabic(cleanName(value))).filter(Boolean);
+	return names.some((name) => name.includes(needle));
+}
+
 /** The person a group admin command is about: whoever he replied to, then whoever he mentioned. */
 function targetFor({ message, command }) {
 	const quoted = quotedFrom(message.message);
@@ -451,6 +499,140 @@ async function runClearKickedCommand({ chatJid, message }) {
 		: `مسحت ${cleared} من المطرودين هنا، بقوا يقدروا يرجعوا.`);
 }
 
+/** «تنزيل جميع الادمن»: every admin in this group except the bot and the owner, one report per person. */
+async function runDemoteAllCommand({ chatJid, message }) {
+	if (!(await botIsAdmin(chatJid))) return replyIn(chatJid, message, 'مش ادمن في الجروب، لازم ترفعني ادمن الأول.');
+	const meta = await groupInfo(chatJid);
+	const mine = botIds();
+	const owners = ownerIds();
+	const targets = (meta?.participants ?? []).filter((participant) => {
+		if (participant?.admin !== 'admin' && participant?.admin !== 'superadmin') return false;
+		const numbers = [participant?.id, participant?.lid, participant?.phoneNumber].map((jid) => numberFromJid(jid ?? '')).filter(Boolean);
+		if (numbers.some((number) => mine.includes(number) || owners.includes(number))) return false;
+		return true;
+	});
+	if (targets.length === 0) return replyIn(chatJid, message, 'مفيش ادمنز في الجروب غيري أنا وانت.');
+
+	const lines = [];
+	for (const participant of targets) {
+		const line = personLine(participant);
+		if (participant.admin === 'superadmin') {
+			lines.push(`${line}: صاحب الجروب، مش بينفع أنزّله`);
+			continue;
+		}
+		try {
+			const [result] = await session.sock.groupParticipantsUpdate(chatJid, [participant.id], 'demote');
+			const status = result?.status ?? '200';
+			if (status === '200') {
+				lines.push(`${line}: تم`);
+				log.info(`[admin] demoted ${participant.id} in ${chatJid}`);
+			} else {
+				lines.push(`${line}: فشل (${status})`);
+				log.warn(`[admin] demoting ${participant.id} in ${chatJid} refused with ${status}`);
+			}
+		} catch (error) {
+			lines.push(`${line}: فشل`);
+			log.warn(`[admin] could not demote ${participant.id} in ${chatJid}: ${error?.message ?? error}`);
+		}
+	}
+	return replyIn(chatJid, message, `نزّلت الادمنز:\n${lines.join('\n')}`);
+}
+
+/** «قائمة المشرفين»: the group's invite link and its people, sent to him privately. */
+async function runAdminListCommand({ chatJid, message, inGroup, args }) {
+	const groups = await allGroups();
+	const hint = normalizeArabic((args ?? []).join(' ').trim());
+	let jids = Object.keys(groups);
+	if (inGroup) jids = [chatJid];
+	else if (hint) {
+		const matches = jids.filter((jid) => normalizeArabic(groupTitle(groups[jid], jid)).includes(hint));
+		if (matches.length === 0) return replyIn(chatJid, message, `مش لاقي جروب باسم "${(args ?? []).join(' ')}".`);
+		jids = matches;
+	}
+	if (jids.length === 0) return replyIn(chatJid, message, 'البوت مش في أي جروب.');
+
+	const mine = botIds();
+	const blocks = [];
+	for (const jid of jids) {
+		const meta = groups[jid] ?? (await groupInfo(jid));
+		const code = await session.sock.groupInviteCode(jid).catch((error) => {
+			log.warn(`[admin] could not get an invite link for ${jid}: ${error?.message ?? error}`);
+			return '';
+		});
+		const invite = code ? `https://chat.whatsapp.com/${code}` : 'مفيش لينك (مش ادمن أو الجروب مقفول)';
+		const admins = (meta?.participants ?? [])
+			.filter((participant) => participant?.admin === 'admin' || participant?.admin === 'superadmin')
+			.filter((participant) => !mine.includes(numberFromJid(participant?.id ?? participant?.lid ?? '')))
+			.map((participant) => `• ${personLine(participant)}`);
+		const promoted = perms.list(jid).map((id) => `• +${id}`);
+		blocks.push([
+			`*${groupTitle(meta, jid)}*`,
+			invite,
+			'ادمنز الجروب:',
+			...(admins.length ? admins : ['• مفيش']),
+			'رفعتهم انت للبوت:',
+			...(promoted.length ? promoted : ['• مفيش']),
+		].join('\n'));
+	}
+
+	await sendDm(blocks.join('\n\n'));
+	log.info(`[admin] sent the admin list for ${jids.length} group(s) to the owner`);
+	return replyIn(chatJid, message, inGroup ? 'بعتلك قائمة المشرفين واللينك في الخاص.' : 'القائمة في الخاص فوق.');
+}
+
+/**
+ * Works out which group a command sent privately is about.
+ *
+ * He is not necessarily in the group himself, so the bot looks through the groups it is in. One match
+ * acts straight away; several ask him which, in one line; none is reported as not found.
+ */
+async function resolveGroupForPerson({ target, groupHint }) {
+	const groups = await allGroups();
+	const hint = normalizeArabic(groupHint ?? '');
+	const found = [];
+	for (const [jid, meta] of Object.entries(groups)) {
+		if (hint && !normalizeArabic(groupTitle(meta, jid)).includes(hint)) continue;
+		const participant = (meta?.participants ?? []).find((person) => matchesPerson(person, target));
+		if (participant) found.push({ jid, meta, participant });
+	}
+	return found;
+}
+
+/** «تنزيل ادمن <رقم أو اسم>» from a private chat: the group comes from the bot's own memberships. */
+async function runAdminRoleFromDm({ chatJid, message, command, action }) {
+	const words = command.args ?? [];
+	const inIndex = words.findIndex((word) => normalizeArabic(word) === 'في');
+	const targetWords = inIndex === -1 ? words : words.slice(0, inIndex);
+	const groupHint = inIndex === -1 ? '' : words.slice(inIndex + 1).join(' ').trim();
+	const target = targetWords.join(' ').trim();
+	if (!target) return replyIn(chatJid, message, 'اكتب الرقم أو الاسم بعد الأمر، مثال: تنزيل ادمن 201234567890');
+
+	const found = await resolveGroupForPerson({ target, groupHint });
+	if (found.length === 0) return replyIn(chatJid, message, `مش لاقي "${target}" في جروبات البوت${groupHint ? ` جوه "${groupHint}"` : ''}.`);
+	if (found.length > 1) {
+		const names = found.map((hit) => groupTitle(hit.meta, hit.jid)).join(' · ');
+		return replyIn(chatJid, message, `هو في أكتر من جروب: ${names}. اكتب الأمر تاني وزوّد «في» واسم الجروب.`);
+	}
+
+	const hit = found[0];
+	if (!(await botIsAdmin(hit.jid))) return replyIn(chatJid, message, `مش ادمن في "${groupTitle(hit.meta, hit.jid)}"، لازم ترفعني ادمن الأول.`);
+	try {
+		const [result] = await session.sock.groupParticipantsUpdate(hit.jid, [hit.participant.id], action);
+		const status = result?.status ?? '200';
+		if (status !== '200') {
+			log.warn(`[admin] ${action} ${hit.participant.id} in ${hit.jid} refused with ${status}`);
+			return replyIn(chatJid, message, `مقدرتش: ${adminProblem({ data: status })}`);
+		}
+		log.info(`[admin] ${action} ${hit.participant.id} in ${hit.jid} from a private chat`);
+		return replyIn(chatJid, message, action === 'promote'
+			? `تم: ${personLine(hit.participant)} بقى ادمن في "${groupTitle(hit.meta, hit.jid)}".`
+			: `تم: ${personLine(hit.participant)} مبقاش ادمن في "${groupTitle(hit.meta, hit.jid)}".`);
+	} catch (error) {
+		log.warn(`[admin] could not ${action} ${hit.participant.id} in ${hit.jid}: ${error?.message ?? error}`);
+		return replyIn(chatJid, message, `مقدرتش: ${adminProblem(error)}`);
+	}
+}
+
 /** منع روابط / شغل روابط. */
 async function runLinksCommand({ chatJid, message, command }) {
 	const on = command.name === 'linksOn';
@@ -539,17 +721,29 @@ async function handleMessage(message) {
 		resolveIds,
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
 	};
-	const groupAdminCommands = new Set(['kick', 'adminUp', 'adminDown', 'groupClose', 'groupOpen', 'linksOn', 'linksOff', 'clearKicked']);
+	const groupAdminCommands = new Set(['kick', 'adminUp', 'adminDown', 'groupClose', 'groupOpen', 'linksOn', 'linksOff', 'clearKicked', 'demoteAll', 'adminList']);
 	if (groupAdminCommands.has(command.name)) {
 		if (!context.isOwner) {
 			log.info(`[cmd] ignoring "${command.name}" from ${sender}: the owner's own tools`);
 			await replyIn(chatJid, message, 'الأمر ده لصاحب البوت بس.');
 			return;
 		}
-		if (!inGroup) {
+		// He is not necessarily in the groups the bot is in, so these three work privately too.
+		const fromPrivate = !inGroup && ['adminUp', 'adminDown', 'adminList'].includes(command.name);
+		if (!inGroup && !fromPrivate) {
 			await replyIn(chatJid, message, 'الأمر ده جوه الجروب بس.');
 			return;
 		}
+		if (fromPrivate && command.name === 'adminList') {
+			await runAdminListCommand({ chatJid, message, inGroup, args: command.args });
+			return;
+		}
+		if (fromPrivate) {
+			await runAdminRoleFromDm({ chatJid, message, command, action: command.name === 'adminUp' ? 'promote' : 'demote' });
+			return;
+		}
+		if (command.name === 'demoteAll') await runDemoteAllCommand({ chatJid, message });
+		else if (command.name === 'adminList') await runAdminListCommand({ chatJid, message, inGroup, args: command.args });
 		if (command.name === 'kick') await runKickCommand({ chatJid, message, command });
 		else if (command.name === 'adminUp' || command.name === 'adminDown') await runAdminRoleCommand({ chatJid, message, command });
 		else if (command.name === 'groupClose' || command.name === 'groupOpen') await runGroupSettingCommand({ chatJid, message, command });
