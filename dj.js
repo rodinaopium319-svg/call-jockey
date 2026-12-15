@@ -1,4 +1,5 @@
-import { AudioPlayerStatus, CallStatus, createAudioPlayer, createAudioResource, entersState } from 'baileys-voip';
+import { AudioPlayerStatus, CallStatus, StreamType, createAudioPlayer, createAudioResource, entersState } from 'baileys-voip';
+import { transcode } from './audio.js';
 import { log } from './logger.js';
 import { callJid } from './config.js';
 import { trackLabel } from './queue.js';
@@ -211,10 +212,11 @@ export class DJ {
 
 	/** Turns a queued track into something the player can read. */
 	async resourceFor(track) {
-		if (typeof track === 'string') return createAudioResource(track, { metadata: { track }, inlineVolume: true });
-		const stream = track.stream ?? await openYtAudio(track.url);
-		track.stream = null;
-		return createAudioResource(stream, { metadata: { track }, inlineVolume: true });
+		const source = typeof track === 'string' ? track : (track.stream ?? await openYtAudio(track.url));
+		if (typeof track !== 'string') track.stream = null;
+		// Our own FFmpeg pass normalises the track and limits its peaks; the player only applies gain.
+		const pcm = transcode(source);
+		return createAudioResource(pcm, { inputType: StreamType.Raw, metadata: { track }, inlineVolume: true });
 	}
 
 	/** Stops the current file and starts the next one. Returns the file that was skipped. */
