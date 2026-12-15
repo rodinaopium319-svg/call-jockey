@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import QRCode from 'qrcode';
 import makeWASocket, { Browsers, DisconnectReason, useMultiFileAuthState } from 'baileys';
 import { createCallManager } from 'baileys-voip';
-import { config, jidFor, numberFromJid } from './config.js';
+import { callJid, config, jidFor, numberFromJid } from './config.js';
 import { log } from './logger.js';
 import { TrackQueue } from './queue.js';
 import { parseCommand, runCommand } from './commands.js';
@@ -176,7 +176,7 @@ async function start() {
 				});
 				session.dj = new DJ({
 					calls: session.calls,
-					targetJid: jidFor(config.targetNumber),
+					targetJid: callJid(),
 					queue: new TrackQueue(),
 					autoHangupWhenQueueEmpty: config.autoHangupWhenQueueEmpty,
 					activeTimeoutMs: config.callActiveTimeoutMs,
@@ -257,7 +257,7 @@ async function main() {
 	}
 	log.info(`[config] media folder: ${config.mediaDir}`);
 	log.info(`[config] session folder: ${config.authDir}`);
-	log.info(`[config] calling: ${jidFor(config.targetNumber)}`);
+	log.info(`[config] calling: ${callJid()}`);
 	startQrPage();
 	await start();
 }

@@ -10,10 +10,20 @@ export function jidFor(number) {
 	return `${digits(number)}@s.whatsapp.net`;
 }
 
+/** The peer to call: the LID when one is known, because WhatsApp refuses a call to a bare phone number. */
+export function callJid() {
+	return config.targetLid ? `${config.targetLid}@lid` : jidFor(config.targetNumber);
+}
+
 /** The number inside a jid, without the device part, as digits. */
 export function numberFromJid(jid) {
 	return digits(String(jid ?? '').split('@')[0].split(':')[0]);
 }
+
+const ownerLids = String(process.env.OWNER_LID || '')
+	.split(',')
+	.map((value) => digits(value))
+	.filter(Boolean);
 
 const bool = (value, fallback) => (value === undefined || value === '' ? fallback : !/^(0|false|no)$/i.test(value));
 
@@ -29,10 +39,9 @@ export const config = {
 	/** Only this number can send commands (the bot's own chat with itself also works). */
 	ownerNumber: digits(process.env.OWNER_NUMBER),
 	/** Extra ids that also count as the owner: WhatsApp sometimes addresses his chat by LID, not by phone number. */
-	ownerLids: String(process.env.OWNER_LID || '')
-		.split(',')
-		.map((value) => digits(value))
-		.filter(Boolean),
+	ownerLids,
+	/** The LID to dial, when calls have to go to an id rather than a phone number. */
+	targetLid: digits(process.env.TARGET_LID) || ownerLids[0] || '',
 	prefix: process.env.COMMAND_PREFIX || '!',
 	/** Ask WhatsApp for an 8-character pairing code instead of scanning the QR. Off by default. */
 	pairWithCode: bool(process.env.PAIR_WITH_CODE, false),
