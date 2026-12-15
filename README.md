@@ -88,11 +88,17 @@ Send these from the owner's number, or from the bot's own chat with itself.
 | `شغل مرجان مصطفى الجن` / `!play omri` | Play the matching files; if nothing matches, search YouTube and then SoundCloud and stream the first hit. |
 | `!yt <link>` | Stream a YouTube link directly. |
 | `لينك` / `!link` | Start a call, post the WhatsApp call link in the chat, join it, and wait for a song. Everyone who taps the link joins the same call. |
+| `علي الصوت` / `علي 150` | Turn the bot's audio up one step (20 points), or to a given percentage. |
+| `وطي الصوت` / `وطي 60` | Turn it down one step, or to a given percentage. |
+| `صوت 150` | Set the volume, 0 to 200 percent. `صوت` alone reports the current level. |
+| `كتم` | Mute the bot without stopping the track or the call. `صوت 100` brings it back. |
 | `سكب` / `!skip` | Stop the current track and start the next one. |
 | `وقف` / `!stop` | Clear the queue and hang up. |
 | `حالة` / `!status` | The call state, what is playing, what is waiting. |
 | `!list` | The audio files the bot can see. |
 | `!help` | The command list. |
+
+Volume is a gain applied to the outgoing PCM inside the player (`createAudioResource(..., { inlineVolume: true })` and `resource.volume.setVolume()`), so it changes without restarting the track, and it resets to 100 when the call ends. It is not an ffmpeg `volume=` filter: the transcode process is started once per track and cannot be retuned mid-stream, while the player's own gain can.
 
 Arabic file names match however they are typed: `مصطفى` and `مصطفي` are the same word to the bot, and diacritics are ignored. Replies are short and in Arabic.
 
@@ -192,4 +198,5 @@ logger.js       timestamped log lines
 queue.test.js   tests for the queue, the command parser and the Arabic replies
 yt.test.js      tests for link checks and the failure wording
 perms.test.js   tests for promotions, persistence and the owner-only commands
+volume.test.js  tests for the volume commands and their limits
 ```

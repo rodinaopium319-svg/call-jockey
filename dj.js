@@ -32,6 +32,8 @@ export class DJ {
 		this.connecting = null;
 		this.starting = false;
 		this.answered = false;
+		this.volume = 1;
+		this.currentResource = null;
 		this.notify = notify;
 
 		this.player = createAudioPlayer();
@@ -156,6 +158,20 @@ export class DJ {
 		return call;
 	}
 
+	/** Sets the gain as a percentage, 0 to 200. Applies to the track that is playing, no restart. */
+	setVolumePercent(percent) {
+		const clamped = Math.max(0, Math.min(200, Math.round(Number(percent) || 0)));
+		this.volume = clamped / 100;
+		this.currentResource?.volume?.setVolume(this.volume);
+		log.info(`[player] volume ${clamped}%`);
+		return clamped;
+	}
+
+	/** The current gain as a percentage. */
+	getVolumePercent() {
+		return Math.round(this.volume * 100);
+	}
+
 	/** Starts the next queued track if the player is free. */
 	async advance() {
 		if (this.starting) return;
@@ -179,6 +195,8 @@ export class DJ {
 				setImmediate(() => void this.advance());
 				return;
 			}
+			this.currentResource = resource;
+			resource.volume?.setVolume(this.volume);
 			this.player.play(resource);
 			log.info(`[queue] playing ${trackLabel(track)} (${this.queue.length} waiting)`);
 		} catch (error) {
@@ -193,10 +211,10 @@ export class DJ {
 
 	/** Turns a queued track into something the player can read. */
 	async resourceFor(track) {
-		if (typeof track === 'string') return createAudioResource(track, { metadata: { track } });
+		if (typeof track === 'string') return createAudioResource(track, { metadata: { track }, inlineVolume: true });
 		const stream = track.stream ?? await openYtAudio(track.url);
 		track.stream = null;
-		return createAudioResource(stream, { metadata: { track } });
+		return createAudioResource(stream, { metadata: { track }, inlineVolume: true });
 	}
 
 	/** Stops the current file and starts the next one. Returns the file that was skipped. */
@@ -212,6 +230,8 @@ export class DJ {
 	async stop() {
 		const dropped = this.queue.clear();
 		this.currentTrack = null;
+		this.currentResource = null;
+		this.volume = 1;
 		if (this.player.state.status !== AudioPlayerStatus.Idle) this.player.stop();
 		const call = this.call;
 		this.call = null;
@@ -227,6 +247,8 @@ export class DJ {
 		const local = reason?.by === 'local';
 		this.call = null;
 		this.answered = false;
+		this.currentResource = null;
+		this.volume = 1;
 		this.currentTrack = null;
 		const dropped = this.queue.clear();
 		if (this.player.state.status !== AudioPlayerStatus.Idle) this.player.stop();

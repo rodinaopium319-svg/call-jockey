@@ -14,6 +14,10 @@ const SPOKEN_PAIRS = new Map([
 	['رفع مشرف', 'promote'],
 	['شيل مشرف', 'demote'],
 	['مسح مشرف', 'demote'],
+	['علي الصوت', 'louder'],
+	['علا الصوت', 'louder'],
+	['وطي الصوت', 'quieter'],
+	['وطى الصوت', 'quieter'],
 ]);
 
 /** The words he actually types, with or without the "!". */
@@ -31,6 +35,12 @@ const SPOKEN = new Map([
 	['حالة', 'status'],
 	['status', 'status'],
 	['لينك', 'link'],
+	['علي', 'louder'],
+	['علا', 'louder'],
+	['وطي', 'quieter'],
+	['وطى', 'quieter'],
+	['صوت', 'volume'],
+	['كتم', 'mute'],
 	['link', 'link'],
 	['مساعده', 'help'],
 	['help', 'help'],
@@ -57,6 +67,10 @@ export function helpText() {
 		'حالة        - بيشتغل إيه وفي الطابور كام',
 		'!yt <لينك>  - يشغل لينك يوتيوب على طول',
 		'لينك        - يعمل مكالمة وبيبعت اللينك عشان تدخلوا',
+		'علي الصوت   - يعلي الصوت شوية (لحد 200%)',
+		'وطي الصوت   - يوطي الصوت شوية',
+		'صوت 150     - يحدد النسبة على طول (0 لـ 200)',
+		'كتم         - يسكت الصوت والأغنية ماشية',
 		'رفع مشرف @شخص - يديله صلاحية يشغل في الجروب ده',
 		'شيل مشرف @شخص - يشيل الصلاحية منه',
 	].join('\n');
@@ -161,6 +175,21 @@ export async function runCommand({ command, dj, mediaDir, context = {} }) {
 			const removed = await context.perms.remove(context.groupJid, ids);
 			return removed.length > 0 ? `تم شيل ${label}.` : `${label} مكانش مشرف هنا.`;
 		}
+		case 'louder':
+		case 'quieter': {
+			const wanted = command.args.find((arg) => /^\d+$/.test(arg));
+			const current = dj.getVolumePercent();
+			const next = wanted !== undefined ? Number(wanted) : current + (command.name === 'louder' ? 20 : -20);
+			return `الصوت: ${dj.setVolumePercent(next)}%`;
+		}
+		case 'volume': {
+			const wanted = command.args.find((arg) => /^\d+$/.test(arg));
+			if (wanted === undefined) return `الصوت الحالي: ${dj.getVolumePercent()}%`;
+			return `الصوت: ${dj.setVolumePercent(Number(wanted))}%`;
+		}
+		case 'mute':
+			dj.setVolumePercent(0);
+			return 'كتمت الصوت، والأغنية شغالة. اكتب صوت 100 ترجعه.';
 		case 'skip': {
 			const skipped = dj.skip();
 			return skipped ? `تخطيت: ${trackLabel(skipped)}` : 'مفيش حاجة شغالة.';
