@@ -8,7 +8,7 @@ process.env.OWNER_NUMBER = '201141706613';
 process.env.OWNER_LID = '9501222674466';
 
 const { Permissions } = await import('./perms.js');
-const { isAdminIn, isOwnerId, isPromoted, senderJids } = await import('./access.js');
+const { isAdminIn, isGroupJid, isOwnerId, isPromoted, senderJids } = await import('./access.js');
 const { parseSpokenCommand, runCommand } = await import('./commands.js');
 
 const GROUP_A = '120363000000000001@g.us';
@@ -70,6 +70,13 @@ test('a promoted id counts for answering a direct call, in any group', async () 
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
+});
+
+test('only a real group jid is treated as a group', () => {
+	assert.equal(isGroupJid('120363414952595957@g.us'), true);
+	assert.equal(isGroupJid('9501222674466@lid'), false);
+	assert.equal(isGroupJid('201141706613@s.whatsapp.net'), false);
+	assert.equal(isGroupJid(undefined), false);
 });
 
 test('the owner is recognised by number and by LID, and nobody else is', () => {

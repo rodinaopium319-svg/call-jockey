@@ -30,3 +30,8 @@ export function isAdminIn(participants, jids) {
 		.map((participant) => numberFromJid(participant.id ?? participant.jid));
 	return jids.some((jid) => admins.includes(numberFromJid(jid)));
 }
+
+/** True for a WhatsApp group jid (`1203...@g.us`) and nothing else. */
+export function isGroupJid(value) {
+	return /^\d+@g\.us$/.test(String(value ?? ''));
+}

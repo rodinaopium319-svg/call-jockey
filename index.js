@@ -9,7 +9,7 @@ import { TrackQueue } from './queue.js';
 import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
 import { Permissions } from './perms.js';
-import { isAdminIn, isOwnerId, isPromoted, senderJids } from './access.js';
+import { isAdminIn, isGroupJid, isOwnerId, isPromoted, senderJids } from './access.js';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
 const sentIds = new Set();
@@ -187,11 +187,9 @@ async function handleMessage(message) {
 		return;
 	}
 	if (inGroup && (command.name === 'play' || command.name === 'yt')) {
-		const notice = groupNotices.get(chatJid);
-		if (notice && Date.now() - notice.at < NOTICE_TTL_MS) {
-			log.info(`[call] a group call is open in ${chatJid}, joining it instead of ringing the group`);
-			await joinLiveGroupCall({ callId: notice.callId, from: chatJid, creator: null, isGroup: true });
-		}
+		// A group call that is already open can be joined; only if that fails do we ring the group.
+		const joined = await joinOpenGroupCall(chatJid);
+		if (!joined) log.info('[call] no open group call to join, falling back to ringing the group');
 	}
 	const reply = await runCommand({ command, dj: session.dj, mediaDir: config.mediaDir, prefix: config.prefix, context });
 	if (!config.replyInChat || !reply) return;
@@ -208,26 +206,32 @@ async function handleMessage(message) {
  * registers as an offer, so `accept(callId)` answers "no pending offer". What is left is an offer
  * bound to the group with an empty ring list: joining without ringing anyone.
  */
-async function joinLiveGroupCall(notice) {
-	const manager = session?.calls;
-	const groupJid = notice.from;
-	if (session?.dj?.answered && session.dj.targetJid === groupJid) return session.dj.call;
-	if (typeof manager?.placeGroupCall !== 'function') {
-		log.warn('[call] this baileys-voip build cannot join a group call');
-		await sendChat('مقدرش أدخل دردشة صوتية شغالة.');
+/**
+ * Tries to enter a group call that is already running, by sending a group-bound offer that rings
+ * nobody.
+ *
+ * The group jid has to come from the chat the command was typed in: a group call notice carries the
+ * creator's id in `from`, never the group, and passing that to the engine fails with
+ * "group-bound call requires a valid group JID".
+ */
+async function joinOpenGroupCall(groupJid) {
+	if (!isGroupJid(groupJid)) {
+		log.warn(`[call] not a group jid, will not try to join it: ${groupJid}`);
 		return null;
 	}
-	// A notice carries no offer the engine retained, so accepting its id cannot work ("no pending
-	// offer"). The one remaining way in is an offer bound to the group that rings nobody.
+	if (session?.dj?.answered && session.dj.targetJid === groupJid) return session.dj.call;
+	if (typeof session?.calls?.placeGroupCall !== 'function') {
+		log.warn('[call] this baileys-voip build cannot join a group call');
+		return null;
+	}
+	log.info(`[call] trying to join the open group call in ${groupJid} without ringing anyone`);
 	try {
-		const call = await manager.placeGroupCall([], { group: groupJid });
+		const call = await session.calls.placeGroupCall([], { group: groupJid });
 		session.dj?.adopt(call, { kind: 'group', jid: groupJid });
-		log.info(`[call] joined the open group call in ${groupJid} without ringing anyone`);
-		await sendChat('دخلت الدردشة الصوتية. ابعت شغل <اسم الأغنية> وأنا هشغلها.');
+		log.info(`[call] joined the open group call in ${groupJid}`);
 		return call;
 	} catch (error) {
-		log.warn(`[call] could not join the open group call: ${error?.message ?? error}`);
-		await sendChat(`حاولت أدخل الدردشة الصوتية ومقدرتش: ${error?.message ?? error}`);
+		log.warn(`[call] could not join the open group call in ${groupJid}: ${error?.message ?? error}`);
 		return null;
 	}
 }
@@ -427,17 +431,13 @@ async function start() {
 						log.error('[call] could not answer:', error?.message ?? error);
 					}
 				});
-				session.calls.on('groupCallNotice', async (notice) => {
-					log.info(`[call] group call notice in ${notice.from} from ${notice.creator} (call ${notice.callId})`);
-					const jids = [notice.creator].filter(Boolean);
-					const owner = jids.some((jid) => isOwnerId(jid, ownerLid));
-					const promoted = jids.some((jid) => perms.hasAnywhere(numberFromJid(jid)));
-					if (!owner && !promoted) {
-						log.info('[call] ignoring that notice: not from the owner or a promoted person');
-						return;
+				session.calls.on('groupCallNotice', (notice) => {
+					// A notice means a room is open somewhere, but it carries the creator, not the group,
+					// so the join happens when a command arrives from the group itself.
+					log.info(`[call] group call notice from ${notice.creator} (from ${notice.from}, call ${notice.callId})`);
+					if (isGroupJid(notice.from)) {
+						groupNotices.set(notice.from, { callId: notice.callId, at: Date.now() });
 					}
-					groupNotices.set(notice.from, { callId: notice.callId, at: Date.now() });
-					await joinLiveGroupCall(notice);
 				});
 				session.dj = new DJ({
 					notify: (text) => sendChat(text),
