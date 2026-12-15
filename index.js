@@ -303,6 +303,16 @@ async function sendShaped({ chatJid, message, video, body, footer, rows, buttons
 			replyButtons: { ...(video ? { header: { video } } : {}), body, footer, buttons },
 		})],
 		['caption', () => (video ? { video, gifPlayback: true, caption: plain ?? body } : { text: plain ?? body })],
+		// Last resort: the same screen with no media at all, so a clip that will not upload never
+		// costs him the menu itself.
+		['noMedia', () => ({
+			interactive: {
+				body,
+				footer,
+				nativeFlow: { buttons: [{ type: 'single_select', title: 'اختار', sections: [{ title: 'عبودي', rows }] }] },
+			},
+		})],
+		['plainText', () => ({ text: plain ?? body })],
 	];
 	const names = attempts.map(([name]) => name);
 	const order = menuShape ? [menuShape, ...names.filter((name) => name !== menuShape)] : names;
