@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const { imageToSticker, videoSound, videoToSticker } = await import('./stickers.js');
+const { imageToSticker, stickerFilter, videoSound, videoToSticker } = await import('./stickers.js');
 
 /** FFmpeg is in the image but not on every machine that runs the tests. */
 const hasFfmpeg = spawnSync(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-version']).status === 0;
@@ -101,6 +101,39 @@ test('a silent video gives no sound instead of a broken one', { skip: !hasFfmpeg
 		const mp4 = path.join(dir, 'silent.mp4');
 		spawnSync(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=200x200:rate=10:duration=1', '-pix_fmt', 'yuv420p', mp4]);
 		assert.equal(await videoSound(await readFile(mp4)), null);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('the square is always filled by cropping, never by padding', () => {
+	for (const size of [
+		{ width: 900, height: 300 },
+		{ width: 300, height: 900 },
+		{ width: 400, height: 400 },
+		{ width: 1920, height: 1080 },
+		{ width: 1080, height: 1920 },
+	]) {
+		const filter = stickerFilter(size);
+		assert.ok(filter.includes('crop=512:512'), `no square crop for ${size.width}x${size.height}`);
+		assert.ok(filter.includes('force_original_aspect_ratio=increase'), 'the picture must fill the square');
+		assert.ok(!filter.includes('pad'), 'no padding, so no bars around the sticker');
+	}
+	assert.ok(stickerFilter({ width: 300, height: 900 }).includes('(ih-oh)*0.3'));
+	assert.ok(stickerFilter({ width: 900, height: 300 }).includes('(ih-oh)/2'));
+});
+
+test('a tall and a wide video both come out as a full square sticker', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'sticker-test-'));
+	try {
+		for (const [name, size] of [['tall', '200x600'], ['wide', '600x200']]) {
+			const mp4 = path.join(dir, `${name}.mp4`);
+			spawnSync(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=10:duration=1`, '-pix_fmt', 'yuv420p', mp4]);
+			const info = webpInfo(await videoToSticker(await readFile(mp4)));
+			assert.equal(info.width, 512, name);
+			assert.equal(info.height, 512, name);
+			assert.equal(info.animated, true, name);
+		}
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}

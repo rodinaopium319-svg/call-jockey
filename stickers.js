@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { log } from './logger.js';
@@ -11,8 +11,96 @@ export const STICKER_SIZE = 512;
 const MAX_SECONDS = 6;
 const MAX_BYTES = 900 * 1024;
 
-/** Square, centre-cropped, which is the shape WhatsApp draws a sticker in. */
-const CROP = `scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase,crop=${STICKER_SIZE}:${STICKER_SIZE}`;
+const ffprobePath = () => process.env.FFPROBE_PATH ?? 'ffprobe';
+
+/**
+ * How a frame is made square.
+ *
+ * The sticker is filled by cropping, never by padding: no white bars, no empty edges. A roughly
+ * square picture loses only its edges; a tall clip is cropped from a point a little above centre so
+ * faces are not cut at the chin, and a wide one from the middle. Black bars baked into the source
+ * are trimmed first, so the crop works on the picture and not on the bars.
+ */
+export function stickerFilter({ width, height, content } = {}) {
+	const box = content ?? (width > 0 && height > 0 ? { width, height } : null);
+	const ratio = box && box.height > 0 ? box.width / box.height : 1;
+	const pre = content ? `crop=${content.width}:${content.height}:${content.x}:${content.y},` : '';
+	const y = ratio < 1 ? '(ih-oh)*0.3' : '(ih-oh)/2';
+	return `${pre}scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase,crop=${STICKER_SIZE}:${STICKER_SIZE}:(iw-ow)/2:${y}`;
+}
+
+/**
+ * The picture inside the frame, without the black bars some videos carry.
+ *
+ * `cropdetect` is run over the first two seconds; when it trims more than a sliver off each side the
+ * result is used as a pre-crop. Anything else is left alone.
+ */
+function detectContent(buffer) {
+	return new Promise((resolve) => {
+		const dir = path.join(tmpdir(), `detect-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		const input = `${dir}.in`;
+		const child = spawn(ffmpegPath(), [
+			'-hide_banner', '-nostats', '-t', '2', '-i', input,
+			'-vf', 'cropdetect=limit=24:round=2:reset=0', '-f', 'null', '-',
+		]);
+		let stderr = '';
+		let done = false;
+		const finish = (value) => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			unlink(input).catch(() => {});
+			resolve(value);
+		};
+		const timer = setTimeout(() => {
+			child.kill('SIGKILL');
+			finish(null);
+		}, 20_000);
+		child.stderr.on('data', (chunk) => {
+			stderr = (stderr + chunk.toString()).slice(-8000);
+		});
+		child.once('error', () => finish(null));
+		child.once('close', () => {
+			const matches = [...stderr.matchAll(/crop=(\d+):(\d+):(\d+):(\d+)/g)];
+			if (matches.length === 0) return finish(null);
+			const [, w, h, x, y] = matches[matches.length - 1].map(Number);
+			finish(w > 0 && h > 0 ? { width: w, height: h, x, y } : null);
+		});
+		writeFile(input, buffer).catch(() => finish(null));
+	});
+}
+
+/** The picture's own size, so the square it is made into suits its shape. */
+function probeSize(buffer) {
+	return new Promise((resolve) => {
+		const dir = path.join(tmpdir(), `probe-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		const input = `${dir}.in`;
+		const child = spawn(ffprobePath(), ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', input]);
+		let out = '';
+		let done = false;
+		const finish = (value) => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			unlink(input).catch(() => {});
+			resolve(value);
+		};
+		const timer = setTimeout(() => {
+			child.kill('SIGKILL');
+			finish(null);
+		}, 15_000);
+		child.stdout.on('data', (chunk) => {
+			out += chunk.toString();
+		});
+		child.once('error', () => finish(null));
+		child.once('close', () => {
+			const [width, height] = out.trim().split(',').map((value) => Number(value));
+			finish(width > 0 && height > 0 ? { width, height } : null);
+		});
+		// The file has to exist before ffprobe starts, so it is written first.
+		writeFile(input, buffer).catch(() => finish(null));
+	});
+}
 
 /** Runs FFmpeg once, and rejects with FFmpeg's own words when it fails. */
 function run(args) {
@@ -48,9 +136,11 @@ async function convert(buffer, argsFor, name = 'out.webp') {
 
 /** One photo becomes a still 512x512 WebP sticker. */
 export async function imageToSticker(buffer) {
+	const size = await probeSize(buffer);
+	const content = await detectContent(buffer);
 	return convert(buffer, (input, output) => [
 		'-i', input,
-		'-vf', CROP,
+		'-vf', stickerFilter({ ...size, content }),
 		'-frames:v', '1',
 		'-c:v', 'libwebp',
 		'-lossless', '0',
@@ -67,10 +157,12 @@ export async function imageToSticker(buffer) {
  * smaller instead of being sent and rejected.
  */
 export async function videoToSticker(buffer) {
+	const size = await probeSize(buffer);
+	const content = await detectContent(buffer);
 	const build = (quality) => (input, output) => [
 		'-i', input,
 		'-t', String(MAX_SECONDS),
-		'-vf', `${CROP},fps=15`,
+		'-vf', `${stickerFilter({ ...size, content })},fps=15`,
 		'-c:v', 'libwebp_anim',
 		'-lossless', '0',
 		'-q:v', String(quality),

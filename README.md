@@ -150,7 +150,9 @@ Ten real audio downloads with the best configuration: **1/10**. The wall is "Sig
 
 `منيو` sends the bot's own menu: a title with the name **عبودي**, one warm line, then every command it knows, followed by a short clip (`media/menu.mp4`, a 320x320 H.264 MP4 sent as a video with `gifPlayback: true`, which is how WhatsApp shows a GIF).
 
-Send the bot a photo and it answers with a sticker made from it: `ffmpeg` scales the picture so the short side fills 512, centre-crops it square, and encodes one frame as WebP. Send a video and it answers with an animated sticker: the same crop, 15 frames a second, at most six seconds, encoded with `libwebp_anim`. If the result is over 900 KB it is made again at lower quality rather than sent and refused. Both run only for people who may command the bot, so a stranger's picture in a group gets no answer, and files over 24 MB are ignored instead of being pulled into a 0.5 GB box.
+Send the bot a photo and it answers with a sticker made from it: `ffmpeg` scales the picture so the short side fills 512, crops it square, and encodes one frame as WebP. Send a video and it answers with an animated sticker: the same treatment, 15 frames a second, at most six seconds, encoded with `libwebp_anim`.
+
+The square is always filled by cropping, never by padding, so there are no white bars or empty edges around a sticker: `scale=...:force_original_aspect_ratio=increase` guarantees the picture covers the square before the crop. A tall clip is cropped from a point a little above centre (`(ih-oh)*0.3`) so faces are not cut at the chin, and a wide one from the middle. Black bars baked into the source are trimmed first with `cropdetect`, so the crop works on the picture rather than on the bars. If the result is over 900 KB it is made again at lower quality rather than sent and refused. Both run only for people who may command the bot, so a stranger's picture in a group gets no answer, and files over 24 MB are ignored instead of being pulled into a 0.5 GB box.
 
 Baileys sets `isAnimated` on the sticker message itself by reading the WebP header (`isAnimatedWebp`), so nothing has to be flagged by hand.
 
