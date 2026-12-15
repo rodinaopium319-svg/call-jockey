@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { mkdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, useMultiFileAuthState } from 'baileys';
+import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, getInteractiveResponse, useMultiFileAuthState } from 'baileys';
 import { createCallManager } from 'baileys-voip';
 import { callJid, config, jidFor, numberFromJid } from './config.js';
 import { log } from './logger.js';
@@ -13,6 +13,7 @@ import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { GroupSettings } from './groupSettings.js';
 import { imageToSticker, videoSound, videoToSticker } from './stickers.js';
+import { menuTop, sectionButtons, sectionFromReply, sectionRows, sectionText } from './menu.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
@@ -252,19 +253,111 @@ function whisperKeysFor(message) {
 const MENU_VIDEO = path.join(config.mediaDir, 'menu.mp4');
 
 /** The line above the command list: short, and it sounds like him. */
-const MENU_GREETING = 'أهلاً بيك. أنا عبودي، شغلي الموسيقى والهمس وشوية حاجات في الجروب.';
+/** Which section each person opened, so a bare number means something. Expires on its own. */
+const menuOpen = new Map();
+const MENU_TTL_MS = 30 * 60_000;
+const menuKey = (chatJid, senderIds) => `${chatJid}|${senderIds?.[0] ?? ''}`;
 
-/** The menu: a title, one warm line, then every command the bot knows. */
-async function runMenuCommand({ chatJid, message }) {
-	await replyIn(chatJid, message, `*عبودي*\n${MENU_GREETING}\n\n${helpText()}`);
-	if (!session?.sock) return;
-	try {
-		const sent = await session.sock.sendMessage(chatJid, { video: { url: MENU_VIDEO }, gifPlayback: true }, { quoted: message });
-		rememberSent(sent?.key?.id);
-		log.info(`[menu] sent the menu and the clip to ${chatJid}`);
-	} catch (error) {
-		log.warn(`[menu] could not send the clip: ${error?.message ?? error}`);
+/** The shape that WhatsApp actually accepted last time, so the next menu goes straight to it. */
+let menuShape = null;
+
+function rememberMenu(key) {
+	menuOpen.set(key, Date.now());
+	if (menuOpen.size > 500) menuOpen.delete(menuOpen.values().next().value);
+}
+
+function menuIsOpen(key) {
+	const at = menuOpen.get(key);
+	if (!at) return false;
+	if (Date.now() - at > MENU_TTL_MS) {
+		menuOpen.delete(key);
+		return false;
 	}
+	return true;
+}
+
+/**
+ * The menu: his clip, his name, and the sections by number, in one message.
+ *
+ * WhatsApp decides whether an account may send real buttons, and it refuses without warning, so the
+ * three shapes are tried in order and the first one it takes is remembered: a native single-select
+ * list, then reply buttons, then the same menu as plain text under the clip. Every refusal is logged
+ * with WhatsApp's own words, so it is clear which one worked and which did not.
+ */
+async function runMenuCommand({ chatJid, message, senderIds }) {
+	if (!session?.sock) return;
+	const key = menuKey(chatJid, senderIds);
+	rememberMenu(key);
+	const body = menuTop();
+	const video = { url: MENU_VIDEO };
+
+	const attempts = [
+		['interactive', () => ({
+			interactive: {
+				header: { title: 'عبودي', video },
+				body,
+				footer: 'عبودي · اختار رقم',
+				nativeFlow: { buttons: [{ type: 'single_select', title: 'الأقسام', sections: [{ title: 'عبودي', rows: sectionRows() }] }] },
+			},
+		})],
+		['replyButtons', () => ({
+			replyButtons: { header: { video }, body, footer: 'عبودي · اختار رقم', buttons: sectionButtons() },
+		})],
+		['caption', () => ({ video, gifPlayback: true, caption: body })],
+	];
+
+	const order = menuShape ? [menuShape, ...attempts.map(([name]) => name).filter((name) => name !== menuShape)] : attempts.map(([name]) => name);
+	for (const name of order) {
+		const build = attempts.find(([label]) => label === name)?.[1];
+		if (!build) continue;
+		try {
+			const sent = await session.sock.sendMessage(chatJid, build(), { quoted: message });
+			rememberSent(sent?.key?.id);
+			if (menuShape !== name) log.info(`[menu] WhatsApp accepted the "${name}" shape`);
+			menuShape = name;
+			log.info(`[menu] sent the menu as ${name} to ${chatJid}`);
+			return;
+		} catch (error) {
+			log.warn(`[menu] WhatsApp refused the "${name}" shape: ${error?.message ?? error}`);
+		}
+	}
+	await replyIn(chatJid, message, 'مقدرتش أبعت المنيو دلوقتي، جرب تاني.');
+}
+
+/** Opens the section someone asked for, by number or by pressing a button. */
+async function openMenuSection({ chatJid, message, section }) {
+	const text = sectionText(section);
+	await replyIn(chatJid, message, text);
+	log.info(`[menu] opened section ${section} in ${chatJid}`);
+}
+
+/**
+ * A bare number, or a pressed button, while the menu is open.
+ *
+ * Returns true when it handled the message, so a number never falls through to the command parser.
+ */
+async function maybeMenuReply({ message, chatJid, text, senderIds }) {
+	const key = menuKey(chatJid, senderIds);
+	const response = getInteractiveResponse(message.message);
+	if (response) {
+		const section = sectionFromReply(response.id);
+		if (section) {
+			if (!(await isAllowed(message))) return true;
+			rememberMenu(key);
+			await openMenuSection({ chatJid, message, section });
+			return true;
+		}
+	}
+	const pressed = String(text ?? '').trim();
+	if (!/^[0-6]$/.test(pressed) || !menuIsOpen(key)) return false;
+	if (!(await isAllowed(message))) return true;
+	rememberMenu(key);
+	if (pressed === '0') {
+		await replyIn(chatJid, message, menuTop());
+		return true;
+	}
+	await openMenuSection({ chatJid, message, pressed });
+	return true;
 }
 
 /**
@@ -694,6 +787,7 @@ async function handleMessage(message) {
 		const { keys } = whisperKeysFor(message);
 		if (keys.some((key) => pendingWhisper.peek(key)) && (await consumePendingWhisper({ text, message }))) return;
 	}
+	if (await maybeMenuReply({ message, chatJid, text, senderIds: senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean) })) return;
 	const command = parseSpokenCommand(text) ?? parseCommand(text, config.prefix);
 	if (!command) return;
 	const sender = senderJids(message).map((jid) => numberFromJid(jid)).join('/');
@@ -752,7 +846,7 @@ async function handleMessage(message) {
 		return;
 	}
 	if (command.name === 'menu') {
-		await runMenuCommand({ chatJid, message });
+		await runMenuCommand({ chatJid, message, senderIds: senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean) });
 		return;
 	}
 	if (command.name === 'send') {

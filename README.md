@@ -148,7 +148,11 @@ Ten real audio downloads with the best configuration: **1/10**. The wall is "Sig
 
 ## The menu and stickers
 
-`منيو` sends the bot's own menu: a title with the name **عبودي**, one warm line, then every command it knows, followed by a short clip (`media/menu.mp4`, a 320x320 H.264 MP4 sent as a video with `gifPlayback: true`, which is how WhatsApp shows a GIF).
+`منيو` sends one message: his clip (`media/menu.mp4`, a 320x320 H.264 MP4 sent with `gifPlayback: true`, which is how WhatsApp shows a GIF) with the menu as its body, and the sections as pressable rows when WhatsApp allows them.
+
+The menu is six sections, each one screen: تشغيل / الصوت / المكالمة والهمس / الإدارة / الروابط والمشرفين / الاستيكر. The top screen is the name `عبودي`, one line, and the six sections by number; a section shows its own commands one per line and `0 · رجوع`. The words inside a section are the commands themselves, so nothing has to be learned twice.
+
+WhatsApp decides whether an account may send real buttons and refuses without warning, so `runMenuCommand` tries three shapes in order and remembers the first the server accepts: a native `single_select` list (`interactive`), then `replyButtons`, then the same menu as plain text under the clip. Each refusal is logged with WhatsApp's own words, and the accepted shape is reused until it stops working. A pressed row or button is read with `getInteractiveResponse`, and a bare number typed while the menu is open opens that section; both expire after thirty minutes.
 
 Send the bot a photo and it answers with a sticker made from it: `ffmpeg` scales the picture so the short side fills 512, crops it square, and encodes one frame as WebP. Send a video and it answers with an animated sticker: the same treatment, 15 frames a second, at most six seconds, encoded with `libwebp_anim`.
 
@@ -278,6 +282,7 @@ audio.js        the FFmpeg chain: loudness normalisation, limiting, PCM out
 whisper.js      group whispers: the quoting proto, the waiting whisper and the failure wording
 groupSettings.js the per-group switches and the kicked list, kept on the volume
 stickers.js     photo and video to WebP stickers with ffmpeg
+menu.js         the menu's sections, as text, as list rows and as buttons
 config.js       environment variables
 logger.js       timestamped log lines
 queue.test.js   tests for the queue, the command parser and the Arabic replies
