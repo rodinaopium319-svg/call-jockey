@@ -182,6 +182,10 @@ async function handleMessage(message) {
 		resolveIds,
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
 	};
+	if (command.name === 'link') {
+		await runLinkCommand({ chatJid, command });
+		return;
+	}
 	if (inGroup && (command.name === 'play' || command.name === 'yt')) {
 		const notice = groupNotices.get(chatJid);
 		if (notice && Date.now() - notice.at < NOTICE_TTL_MS) {
@@ -226,6 +230,77 @@ async function joinLiveGroupCall(notice) {
 		await sendChat(`حاولت أدخل الدردشة الصوتية ومقدرتش: ${error?.message ?? error}`);
 		return null;
 	}
+}
+
+/**
+ * Starts a call link, posts it in the chat, and joins it.
+ *
+ * This is the documented group path: WhatsApp refuses a group offer from this account (error 427)
+ * and never registers a voice-chat notice as an offer, but a call link works and anyone who taps it
+ * joins the same call.
+ */
+async function runLinkCommand({ chatJid, command }) {
+	const manager = session?.calls;
+	const sock = session?.sock;
+	if (!manager?.createCallLink || !manager?.joinCallLink || !sock) {
+		log.warn('[call] this build cannot create call links');
+		await sock?.sendMessage(chatJid, { text: 'مش قادر أعمل لينك مكالمة.' }).catch(() => {});
+		return;
+	}
+
+	let link;
+	try {
+		link = await manager.createCallLink('audio');
+		log.info(`[call] created a call link ${link?.url ?? ''}`);
+	} catch (error) {
+		log.error('[call] could not create a call link:', error?.message ?? error);
+		await sock.sendMessage(chatJid, { text: `مقدرتش أعمل لينك: ${error?.message ?? error}` }).catch(() => {});
+		return;
+	}
+	if (!link?.url) {
+		log.error('[call] the call link came back without a url');
+		await sock.sendMessage(chatJid, { text: 'مقدرتش أعمل لينك مكالمة.' }).catch(() => {});
+		return;
+	}
+
+	const sent = await sock.sendMessage(chatJid, { text: `اتفضلوا المكالمة: ${link.url}` }).catch((error) => {
+		log.warn('[call] could not post the link:', error?.message ?? error);
+		return null;
+	});
+	rememberSent(sent?.key?.id);
+
+	let call;
+	try {
+		call = await manager.joinCallLink(link.url);
+		log.info(`[call] joined the call link in ${chatJid}`);
+	} catch (error) {
+		log.error('[call] could not join the call link:', error?.message ?? error);
+		await sock.sendMessage(chatJid, { text: `مقدرتش أدخل المكالمة: ${error?.message ?? error}` }).catch(() => {});
+		return;
+	}
+
+	try {
+		await call.setApprovalRequired?.(false);
+	} catch (error) {
+		log.warn('[call] could not switch the waiting room off:', error?.message ?? error);
+	}
+	call.on?.('waitingRoom', async (room) => {
+		const waiting = room?.users ?? room?.participants ?? [];
+		log.info(`[call] waiting room: ${waiting.length} waiting`);
+		for (const entry of waiting) {
+			const jid = typeof entry === 'string' ? entry : entry?.jid;
+			if (!jid) continue;
+			try {
+				await call.admit(jid);
+				log.info(`[call] admitted ${jid}`);
+			} catch (error) {
+				log.warn(`[call] could not admit ${jid}: ${error?.message ?? error}`);
+			}
+		}
+	});
+
+	session.dj?.adopt(call, { kind: 'group', jid: chatJid });
+	await sock.sendMessage(chatJid, { text: 'دخلت المكالمة. ابعت شغل <اسم الأغنية> وأنا هشغلها.' }).catch(() => {});
 }
 
 /** Sends a message to the chat that last asked for something. Used for failures nobody is waiting on. */

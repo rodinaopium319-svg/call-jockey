@@ -87,6 +87,7 @@ Send these from the owner's number, or from the bot's own chat with itself.
 | `شغل` / `!play` | Call and play every file in the media folder, in name order. |
 | `شغل مرجان مصطفى الجن` / `!play omri` | Play the matching files; if nothing matches, search YouTube and then SoundCloud and stream the first hit. |
 | `!yt <link>` | Stream a YouTube link directly. |
+| `لينك` / `!link` | Start a call, post the WhatsApp call link in the chat, join it, and wait for a song. Everyone who taps the link joins the same call. |
 | `سكب` / `!skip` | Stop the current track and start the next one. |
 | `وقف` / `!stop` | Clear the queue and hang up. |
 | `حالة` / `!status` | The call state, what is playing, what is waiting. |
@@ -127,6 +128,8 @@ The bot must be a **member of the group** to join a group call, and the audio go
 3. `سكب` / `وقف` work the same as in a direct chat. Only one call at a time: a command from another chat moves the bot there.
 
 If the bot is removed from the group while it is playing there, it hangs up and logs it. It does not need to be an admin, but it does have to stay in the group.
+
+**Call links are the working group path.** `لينك` creates a call link with `createCallLink('audio')`, posts it in the chat, joins it with `joinCallLink`, and streams the queue into it; anyone who taps the link joins the same call. The waiting room is switched off with `setApprovalRequired(false)`, and if WhatsApp still holds anyone, the bot admits everyone who knocks.
 
 **Known blocker:** WhatsApp refuses a group call started from a linked device on some accounts with `group offer rejected with error 427`. That is the server's answer, not a bug in this code; see [Baileys #3073](https://github.com/WhiskeySockets/Baileys/issues/3073) and [Wupp #307](https://github.com/hanzalaramz/Wupp/issues/307). Direct calls and call links are not affected. Until WhatsApp allows it for the account, use a direct call, or the owner starts the group call on his phone and the bot joins a call link.
 

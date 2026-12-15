@@ -120,9 +120,18 @@ export class DJ {
 		this.targetJid = jid;
 		this.answered = true;
 		this.attach(call);
-		call.subscribe(this.player);
-		log.info(`[call] joined: ${this.targetKind} ${this.targetJid}`);
-		if (this.player.state.status === AudioPlayerStatus.Idle && this.queue.length > 0) void this.advance();
+		void (async () => {
+			try {
+				if (call.status !== CallStatus.Active) {
+					await entersState(call, CallStatus.Active, this.groupActiveTimeoutMs);
+				}
+			} catch {
+				log.warn('[call] the call we joined never became active');
+			}
+			call.subscribe(this.player);
+			log.info(`[call] joined: ${this.targetKind} ${this.targetJid}`);
+			if (this.player.state.status === AudioPlayerStatus.Idle && this.queue.length > 0) void this.advance();
+		})();
 		return call;
 	}
 

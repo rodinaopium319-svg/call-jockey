@@ -9,7 +9,7 @@ process.env.OWNER_LID = '9501222674466';
 
 const { Permissions } = await import('./perms.js');
 const { isAdminIn, isOwnerId, isPromoted, senderJids } = await import('./access.js');
-const { runCommand } = await import('./commands.js');
+const { parseSpokenCommand, runCommand } = await import('./commands.js');
 
 const GROUP_A = '120363000000000001@g.us';
 const GROUP_B = '120363000000000002@g.us';
