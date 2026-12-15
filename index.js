@@ -16,6 +16,8 @@ const rememberSent = (id) => {
 };
 
 let session = null;
+/** Kept outside start() so a reconnect never asks WhatsApp for a second pairing code. */
+let pairingRequested = false;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function extractText(message) {
@@ -96,12 +98,13 @@ async function start() {
 		}
 	});
 
-	let pairingRequested = false;
-
 	sock.ev.on('connection.update', async (update) => {
 		const { connection, lastDisconnect, qr } = update;
 
-		if (qr && !state.creds.registered && !pairingRequested) {
+		// The raw QR string, so it can be turned into an image and scanned from a phone.
+		if (qr && !state.creds.registered) log.info(`[pair] QR: ${qr}`);
+
+		if (qr && !state.creds.registered && !pairingRequested && config.botNumber) {
 			pairingRequested = true;
 			void requestPairingCode(sock);
 		}
