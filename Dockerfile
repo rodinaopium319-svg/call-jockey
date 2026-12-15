@@ -20,6 +20,5 @@ ENV NODE_ENV=production \
     AUTH_DIR=/data/auth \
     MEDIA_DIR=/app/media
 RUN mkdir -p /data/auth
-VOLUME ["/data"]
 
 CMD ["node", "index.js"]
