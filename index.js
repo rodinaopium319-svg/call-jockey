@@ -334,6 +334,29 @@ async function runMenuCommand({ chatJid, message, senderIds }) {
 	if (!sent) await replyIn(chatJid, message, 'مقدرتش أبعت المنيو دلوقتي، جرب تاني.');
 }
 
+/** The line the bot answers with when one of his own people says «بوت». */
+const BOT_SIGNATURE = 'انا اصنع و انت تستخدم #عبوووودي ♥';
+
+/**
+ * Answers «بوت» with his line, for the owner and the people he promoted, and nobody else.
+ *
+ * The word has to stand on its own, so a song name that happens to contain it is not answered.
+ */
+async function maybeBotGreeting({ message, chatJid, text }) {
+	const words = normalizeArabic(String(text ?? '')).split(/\s+/).filter(Boolean);
+	if (!words.includes('بوت')) return false;
+	if (message.key.fromMe) return false;
+	if (!(await isAllowed(message))) return false;
+	const inGroup = String(chatJid ?? '').endsWith('@g.us');
+	const ids = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
+	const owner = ids.some((id) => config.ownerLids.includes(id) || id === config.ownerNumber);
+	const promoted = inGroup && ids.some((id) => perms.has(chatJid, id));
+	if (!owner && !promoted) return false;
+	log.info(`[bot] answered «بوت» from ${ids[0] ?? '?'} in ${inGroup ? chatJid : 'direct'}`);
+	await replyIn(chatJid, message, BOT_SIGNATURE);
+	return true;
+}
+
 /** Opens the section someone asked for, by number or by pressing a button. */
 async function openMenuSection({ chatJid, message, section }) {
 	const rows = sectionRows(section);
@@ -909,6 +932,7 @@ async function handleMessage(message) {
 		const { keys } = whisperKeysFor(message);
 		if (keys.some((key) => pendingWhisper.peek(key)) && (await consumePendingWhisper({ text, message }))) return;
 	}
+	if (await maybeBotGreeting({ message, chatJid, text })) return;
 	if (await maybeMenuReply({ message, chatJid, text, senderIds: senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean) })) return;
 	if (inGroup || !String(chatJid ?? '').endsWith('@g.us')) {
 		const link = tiktokUrlIn(text);

@@ -55,7 +55,6 @@ export const SECTIONS = [
 export function menuTop() {
 	return [
 		'*عبودي* 🎵',
-		'مزاجك على إيدي، قولي عايز إيه',
 		'اختار رقم القسم.',
 		'',
 		...SECTIONS.map((section) => `${section.id} · ${section.title}`),
