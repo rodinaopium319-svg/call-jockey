@@ -66,50 +66,67 @@ export function whisperFailureReason(error) {
  * The command alone in a group leaks nothing; the text arrives in a private message and is then
  * delivered into the group for one person only. One at a time, cancelled by hand or by the clock.
  */
+/**
+ * The whispers waiting for their text, one per person.
+ *
+ * Each entry is filed under every jid its sender appears as, because the same person is a LID in one
+ * place and a phone number in another. Two people can wait at the same time; neither can fill or
+ * cancel the other's, and the prompt goes to the person who asked, never to the owner.
+ */
 export class PendingWhisper {
 	constructor({ ttlMs = Number(process.env.WHISPER_TTL_MS || 5 * 60_000), onExpire = () => {} } = {}) {
 		this.ttlMs = ttlMs;
 		this.onExpire = onExpire;
-		this.entry = null;
-		this.timer = null;
+		this.entries = new Map();
 	}
 
-	/** Remembers a new whisper; returns the one it replaced, if any. */
-	start(entry) {
-		const previous = this.entry;
-		this.clearTimer();
-		this.entry = { ...entry, at: Date.now() };
-		this.timer = setTimeout(() => {
-			const expired = this.entry;
-			this.entry = null;
-			this.timer = null;
-			if (expired) this.onExpire(expired);
+	/** Remembers a whisper for these jids; returns the same person's previous one, if any. */
+	start({ keys, ...rest }) {
+		const aliases = [...new Set((keys ?? []).filter(Boolean))];
+		if (!aliases.length) return null;
+		const previous = this.peek(aliases[0]);
+		if (previous) this.forget(previous);
+		const entry = { ...rest, keys: aliases, at: Date.now(), timer: null };
+		entry.timer = setTimeout(() => {
+			if (this.entries.get(aliases[0]) !== entry) return;
+			this.forget(entry);
+			this.onExpire(entry);
 		}, this.ttlMs);
-		this.timer.unref?.();
+		entry.timer.unref?.();
+		for (const key of aliases) this.entries.set(key, entry);
 		return previous;
 	}
 
-	peek() {
-		return this.entry;
-	}
-
-	/** Takes the whisper and forgets it, so a second message cannot be delivered as well. */
-	take() {
-		const entry = this.entry;
-		this.entry = null;
-		this.clearTimer();
+	/** The whisper waiting for this jid, if it has not timed out. */
+	peek(key) {
+		const entry = key ? this.entries.get(key) : null;
+		if (!entry) return null;
+		if (Date.now() - entry.at >= this.ttlMs) {
+			this.forget(entry);
+			return null;
+		}
 		return entry;
 	}
 
-	cancel() {
-		const had = Boolean(this.entry);
-		this.entry = null;
-		this.clearTimer();
-		return had;
+	/** Takes the whisper and forgets it, so a second message cannot be delivered as well. */
+	take(key) {
+		const entry = this.peek(key);
+		if (entry) this.forget(entry);
+		return entry;
 	}
 
-	clearTimer() {
-		if (this.timer) clearTimeout(this.timer);
-		this.timer = null;
+	cancel(key) {
+		const entry = this.peek(key);
+		if (!entry) return false;
+		this.forget(entry);
+		return true;
+	}
+
+	forget(entry) {
+		if (entry.timer) clearTimeout(entry.timer);
+		entry.timer = null;
+		for (const key of entry.keys) {
+			if (this.entries.get(key) === entry) this.entries.delete(key);
+		}
 	}
 }

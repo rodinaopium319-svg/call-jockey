@@ -52,27 +52,41 @@ test('the whisper says who it is from', () => {
 	assert.equal(whisperText(undefined, 'نص'), 'من حد: نص');
 });
 
-test('only one whisper waits at a time', () => {
+test('two people can wait at the same time without touching each other', () => {
 	const pending = new PendingWhisper({ ttlMs: 5000 });
-	pending.start({ chatJid: 'g@g.us', target: '111@lid' });
-	const replaced = pending.start({ chatJid: 'g@g.us', target: '222@lid' });
-	assert.equal(replaced.target, '111@lid');
-	assert.equal(pending.peek().target, '222@lid');
-	assert.equal(pending.take().target, '222@lid');
-	assert.equal(pending.peek(), null);
+	pending.start({ keys: ['111@lid', '2011@s.whatsapp.net'], target: 'a@lid' });
+	pending.start({ keys: ['222@lid'], target: 'b@lid' });
+	assert.equal(pending.peek('111@lid').target, 'a@lid');
+	assert.equal(pending.peek('2011@s.whatsapp.net').target, 'a@lid');
+	assert.equal(pending.peek('222@lid').target, 'b@lid');
+	assert.equal(pending.peek('333@lid'), null);
+	// One person taking his own leaves the other waiting.
+	assert.equal(pending.take('2011@s.whatsapp.net').target, 'a@lid');
+	assert.equal(pending.peek('111@lid'), null);
+	assert.equal(pending.peek('222@lid').target, 'b@lid');
 });
 
-test('a whisper expires, and cancelling works', async () => {
-	let expired = null;
-	const pending = new PendingWhisper({ ttlMs: 40, onExpire: (entry) => { expired = entry; } });
-	pending.start({ chatJid: 'g@g.us', target: '111@lid' });
-	assert.equal(pending.cancel(), true);
-	assert.equal(pending.peek(), null);
-	assert.equal(pending.cancel(), false);
-	pending.start({ chatJid: 'g@g.us', target: '222@lid' });
+test('the same person asking twice replaces his own whisper only', () => {
+	const pending = new PendingWhisper({ ttlMs: 5000 });
+	pending.start({ keys: ['111@lid'], target: 'a@lid' });
+	pending.start({ keys: ['222@lid'], target: 'b@lid' });
+	const replaced = pending.start({ keys: ['111@lid', '2011@s.whatsapp.net'], target: 'c@lid' });
+	assert.equal(replaced.target, 'a@lid');
+	assert.equal(pending.peek('2011@s.whatsapp.net').target, 'c@lid');
+	assert.equal(pending.peek('222@lid').target, 'b@lid');
+});
+
+test('a whisper expires for its own person, and cancelling works', async () => {
+	const expired = [];
+	const pending = new PendingWhisper({ ttlMs: 40, onExpire: (entry) => expired.push(entry.target) });
+	pending.start({ keys: ['111@lid'], target: 'a@lid' });
+	pending.start({ keys: ['222@lid'], target: 'b@lid' });
+	assert.equal(pending.cancel('111@lid'), true);
+	assert.equal(pending.cancel('111@lid'), false);
+	assert.equal(pending.peek('222@lid').target, 'b@lid');
 	await new Promise((resolve) => setTimeout(resolve, 90));
-	assert.equal(expired?.target, '222@lid');
-	assert.equal(pending.peek(), null);
+	assert.deepEqual(expired, ['b@lid']);
+	assert.equal(pending.peek('222@lid'), null);
 });
 
 test('the cancel words are recognised however he types them', () => {

@@ -136,7 +136,7 @@ Reply to someone's message in a group and type `اهمس` on its own, with no te
 3. Your next private message is the whisper. A command you send instead (`شغل`, `وقف`, `صوت`...) still runs as a command and leaves the whisper waiting.
 4. The whisper goes to that person in the group, prefixed with your name and quoting the message you replied to.
 
-`الغاء` (or `الغي`, `cancel`) privately drops a waiting whisper, and so does waiting more than five minutes: the bot tells you when it drops it. Only one whisper waits at a time; starting another replaces it and says so. `اهمس <text>` still works in one step for a whisper that is not secret.
+`الغاء` (or `الغي`, `cancel`) privately drops a waiting whisper, and so does waiting more than five minutes: the bot tells you when it drops it. One whisper waits per person: a second `اهمس` from the same person replaces his own and says so, and a whisper started by someone else in the group neither replaces nor answers his. The prompt and any failure line go to the person who typed `اهمس`, never to the owner. `اهمس <text>` still works in one step for a whisper that is not secret.
 
 The bot sends the whisper through `relayMessage` with `groupDirectReceivers: [that person]`, which is WhatsApp Web's own shape for a group direct send: the stanza is addressed to the group, only that participant's devices are encrypted for, and an empty `<enc type="skmsg">` stands in for the group sender key. Nobody else is named, so nobody else receives anything to decrypt. It appears in the group for the person whispered to, and for the owner.
 

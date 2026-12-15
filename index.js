@@ -40,8 +40,8 @@ function extractText(message) {
 
 /** The whisper that is waiting for its text, sent privately. */
 const pendingWhisper = new PendingWhisper({
-	onExpire: () => {
-		void sendDm('الهمسة اتلغت، عدّت خمس دقايق.');
+	onExpire: (entry) => {
+		void sendDm('الهمسة اتلغت، عدّت خمس دقايق.', entry.dmJid);
 	},
 });
 
@@ -192,12 +192,29 @@ async function senderNameFor({ message, senderIds, chatJid }) {
 	return ids[0] || 'حد';
 }
 
+/**
+ * Every jid the sender of this message appears as, and the one to write to him privately.
+ *
+ * The same person is a LID in a group and a phone number elsewhere, so a whisper filed under one
+ * has to be found under the other. A private chat's own jid is the safest way to reach him.
+ */
+function whisperKeysFor(message) {
+	const jids = senderJids(message);
+	const keys = [...new Set([...jids, message?.key?.remoteJid].filter(Boolean))];
+	const dmJid = jids.find((jid) => String(jid).endsWith('@lid'))
+		?? message?.key?.remoteJid
+		?? jids[0]
+		?? null;
+	return { keys, dmJid };
+}
+
 async function handleMessage(message) {
 	if (!message?.message || !message.key) return;
 	if (sentIds.has(message.key.id)) return;
 	const text = extractText(message.message);
-	if (!String(message.key.remoteJid ?? '').endsWith('@g.us') && pendingWhisper.peek()) {
-		if (await consumePendingWhisper({ text, message })) return;
+	if (!String(message.key.remoteJid ?? '').endsWith('@g.us')) {
+		const { keys } = whisperKeysFor(message);
+		if (keys.some((key) => pendingWhisper.peek(key)) && (await consumePendingWhisper({ text, message }))) return;
 	}
 	const command = parseSpokenCommand(text) ?? parseCommand(text, config.prefix);
 	if (!command) return;
@@ -228,12 +245,15 @@ async function handleMessage(message) {
 	}
 	if (command.name === 'whisper') {
 		const senderIds = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
+		const { keys: senderKeys, dmJid } = whisperKeysFor(message);
 		await runWhisperCommand({
 			chatJid,
 			text: command.query,
 			quoted: quotedFrom(message.message),
 			senderName: await senderNameFor({ message, senderIds, chatJid }),
 			senderIds,
+			senderKeys,
+			dmJid,
 		});
 		return;
 	}
@@ -363,9 +383,9 @@ async function runLinkCommand({ chatJid, command }) {
 }
 
 /** Sends a private line to the owner, away from the group. */
-async function sendDm(text) {
+async function sendDm(text, to) {
 	if (!session?.sock || !text) return;
-	const jid = config.ownerLids[0] ? `${config.ownerLids[0]}@lid` : config.ownerNumber ? jidFor(config.ownerNumber) : null;
+	const jid = to || (config.ownerLids[0] ? `${config.ownerLids[0]}@lid` : config.ownerNumber ? jidFor(config.ownerNumber) : null);
 	if (!jid) return;
 	try {
 		const sent = await session.sock.sendMessage(jid, { text });
@@ -435,7 +455,7 @@ async function runSendCommand({ chatJid, query }) {
  * devices are encrypted for. Nobody else in the group is named in the stanza, so nobody else gets
  * anything to decrypt. Failures go back to the owner privately, never to the group.
  */
-async function deliverWhisper({ chatJid, target, quoted, senderName, text }) {
+async function deliverWhisper({ chatJid, target, quoted, senderName, text, notifyJid }) {
 	const sock = session?.sock;
 	if (!sock?.relayMessage) return;
 	const messageId = whisperMessageId(sock.user?.id);
@@ -451,7 +471,7 @@ async function deliverWhisper({ chatJid, target, quoted, senderName, text }) {
 		log.info(`[whisper] delivered ${messageId} to ${target} only`);
 	} catch (error) {
 		log.warn(`[whisper] failed to ${target} in ${chatJid}: ${error?.message ?? error}`);
-		await sendDm(`مقدرتش أهمس: ${whisperFailureReason(error)}`);
+		await sendDm(`مقدرتش أهمس: ${whisperFailureReason(error)}`, notifyJid);
 	}
 }
 
@@ -462,7 +482,7 @@ async function deliverWhisper({ chatJid, target, quoted, senderName, text }) {
  * for and asks for the words privately, because typing them in the group would show them to the
  * whole group before the whisper ever leaves.
  */
-async function runWhisperCommand({ chatJid, text, quoted, senderName, senderIds }) {
+async function runWhisperCommand({ chatJid, text, quoted, senderName, senderIds, senderKeys, dmJid }) {
 	if (!String(chatJid ?? '').endsWith('@g.us')) {
 		log.info('[whisper] not a group, telling the owner');
 		await sendDm('الهمس في الجروبات بس.');
@@ -473,47 +493,48 @@ async function runWhisperCommand({ chatJid, text, quoted, senderName, senderIds 
 		return;
 	}
 	if (text) {
-		await deliverWhisper({ chatJid, target: quoted.participant, quoted, senderName, text });
+		await deliverWhisper({ chatJid, target: quoted.participant, quoted, senderName, text, notifyJid: dmJid });
 		return;
 	}
 
 	const meta = await groupInfo(chatJid);
 	const groupName = meta?.subject ?? chatJid;
 	const previous = pendingWhisper.start({
+		keys: senderKeys,
 		chatJid,
 		groupName,
 		target: quoted.participant,
 		quoted,
 		senderName,
 		senderIds,
+		dmJid,
 	});
-	log.info(`[whisper] waiting for the text, for ${quoted.participant} in ${chatJid}`);
+	log.info(`[whisper] waiting for the text from ${dmJid} for ${quoted.participant} in ${chatJid}`);
 	const who = quoted.participant.split('@')[0];
 	const replaced = previous ? 'استبدلت الهمسة اللي قبل كده. ' : '';
-	await sendDm(`${replaced}تمام. جروب "${groupName}"، للشخص ${who}. اكتب الرسالة هنا، أو الغاء لو غيرت رأيك.`);
+	await sendDm(`${replaced}تمام. جروب "${groupName}"، للشخص ${who}. اكتب الرسالة هنا، أو الغاء لو غيرت رأيك.`, dmJid);
 }
 
 /** Uses the next private message as the whisper text, if one is waiting. */
 async function consumePendingWhisper({ text, message }) {
-	const entry = pendingWhisper.peek();
+	const { keys } = whisperKeysFor(message);
+	const entry = keys.map((key) => pendingWhisper.peek(key)).find(Boolean);
 	if (!entry) return false;
 	const trimmed = String(text ?? '').trim();
 	if (!trimmed) return false;
-	const mine = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
-	if (entry.senderIds?.length && !mine.some((id) => entry.senderIds.includes(id))) return false;
 	if (/^(الغاء|الغي|cancel)$/.test(normalizeArabic(trimmed))) {
-		pendingWhisper.cancel();
-		log.info('[whisper] cancelled by the owner');
-		await sendDm('تمام، لغيت الهمسة.');
+		pendingWhisper.cancel(keys[0]);
+		log.info(`[whisper] cancelled by ${entry.dmJid}`);
+		await sendDm('تمام، لغيت الهمسة.', entry.dmJid);
 		return true;
 	}
 	// A real command keeps its meaning: run it, and leave the whisper waiting.
 	if (parseSpokenCommand(trimmed) || parseCommand(trimmed, config.prefix)) return false;
 
-	const taken = pendingWhisper.take();
+	const taken = pendingWhisper.take(keys[0]);
 	if (!taken) return false;
-	log.info(`[whisper] got the text privately (${trimmed.length} chars) for ${taken.target}`);
-	await deliverWhisper({ ...taken, text: trimmed });
+	log.info(`[whisper] got the text privately (${trimmed.length} chars) from ${taken.dmJid} for ${taken.target}`);
+	await deliverWhisper({ ...taken, text: trimmed, notifyJid: taken.dmJid });
 	return true;
 }
 
