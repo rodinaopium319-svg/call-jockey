@@ -95,7 +95,7 @@ export function matchWords(text) {
  * How much a returned title looks like what he asked for, from 0 to 1.
  *
  * Every word of the search that appears in the title counts, a word that only half-matches counts
- * less, and the whole search appearing in order is worth a bonus. This is what stops SoundCloud
+ * less, and the whole search appearing in order is worth a bonus. This is what stops
  * handing back an unrelated track for the first result it happens to return.
  */
 export function scoreTitle(query, title) {
@@ -292,19 +292,14 @@ export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'Yo
 	});
 }
 
-/** Where to look for a song by name, in the order we try them. */
-export const SEARCH_SOURCES = [
-	{ label: 'YouTube', prefix: 'ytsearch' },
-	{ label: 'SoundCloud', prefix: 'scsearch' },
-];
+/** Where to look for a song by name. YouTube only, now that his cookies made it work. */
+export const SEARCH_SOURCES = [{ label: 'YouTube', prefix: 'ytsearch' }];
 
 /**
  * Turns words into audio: search each source, score what came back, play the best match.
  *
- * A result is only played when it looks like what he asked for. YouTube is tried first, then
- * SoundCloud, and SoundCloud has to clear the same bar, which is what stops an unrelated track being
- * played just because it was the first thing the search returned. When nothing clears the bar the
- * bot says so instead of playing something else.
+ * A result is only played when it looks like what he asked for: the words of the search have to
+ * appear in the title. When nothing clears the bar the bot says so instead of playing something else.
  */
 export async function openSearchAudio(query, { timeoutMs = 20_000, sources = SEARCH_SOURCES, threshold = matchThreshold() } = {}) {
 	const problems = [];

@@ -91,5 +91,5 @@ test('spoken Arabic commands are understood with or without the bang', () => {
 test('failures are explained in one short Arabic line', () => {
 	assert.equal(arabicReason('YouTube wants a sign-in for this video (it thinks the server is a bot).'), 'عايز تسجيل دخول');
 	assert.equal(arabicReason('YouTube blocks this video in the server\'s country.'), 'محجوب في بلد السيرفر');
-	assert.match(arabicProblems('YouTube: wants a sign-in · SoundCloud: no audio within 20 seconds'), /^يوتيوب: عايز تسجيل دخول · ساوند كلاود: مفيش صوت$/);
+	assert.match(arabicProblems('YouTube: wants a sign-in · YouTube: no audio within 20 seconds'), /^يوتيوب: عايز تسجيل دخول · يوتيوب: مفيش صوت$/);
 });

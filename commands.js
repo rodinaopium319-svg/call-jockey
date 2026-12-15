@@ -166,7 +166,7 @@ function fileList(names, limit = 20) {
 	return shown.join('\n');
 }
 
-const SOURCE_AR = { YouTube: 'يوتيوب', SoundCloud: 'ساوند كلاود' };
+const SOURCE_AR = { YouTube: 'يوتيوب' };
 
 /** Why a source refused, in one short Arabic phrase. */
 export function arabicReason(text) {
@@ -181,7 +181,7 @@ export function arabicReason(text) {
 	return blob.split('\n')[0].slice(0, 90);
 }
 
-/** "YouTube: x · SoundCloud: y" with the source names and reasons in Arabic. */
+/** "YouTube: x" with the source name and the reason in Arabic. */
 export function arabicProblems(message) {
 	return String(message ?? '')
 		.split(' · ')
