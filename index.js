@@ -1901,6 +1901,7 @@ async function start() {
 
 		if (connection === 'open') {
 			log.info(`[wa] connected as ${sock.user?.id ?? 'unknown'}`);
+			log.info(`[cmd] ${config.ownerNumbers.length} owner number(s) and ${config.ownerLids.length} owner LID(s) loaded`);
 			void resolveOwnerLid(sock);
 			if (!session.calls) {
 				session.calls = createCallManager(sock);
