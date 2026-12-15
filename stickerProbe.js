@@ -34,6 +34,31 @@ export async function stickerProbe({ send, seconds = 30 }) {
 		results.push({ step: 'built', stickerKb: Math.round((sticker?.length ?? 0) / 1024), soundKb: Math.round((sound?.length ?? 0) / 1024), seconds });
 		log.info(`[probe] built a ${Math.round((sticker?.length ?? 0) / 1024)} KB sticker with ${Math.round((sound?.length ?? 0) / 1024)} KB of sound`);
 
+		// A still sticker goes through a different path (imageToSticker), so it is tested too: that
+		// is the path the hand-written EXIF broke.
+		const png = path.join(dir, 'test.png');
+		await new Promise((resolve, reject) => {
+			const child = spawn(process.env.FFMPEG_PATH ?? 'ffmpeg', [
+				'-hide_banner', '-loglevel', 'error', '-y',
+				'-f', 'lavfi', '-i', 'testsrc=size=800x600:rate=1:duration=1', '-frames:v', '1', png,
+			]);
+			child.once('error', reject);
+			child.once('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}`))));
+		});
+		{
+			const { imageToSticker } = await import('./stickers.js');
+			const still = await imageToSticker(await readFile(png));
+			results.push({ step: 'built still', stickerKb: Math.round((still?.length ?? 0) / 1024) });
+			try {
+				const sent = await send({ sticker: still });
+				results.push({ step: 'sent still', ok: true, id: sent?.key?.id ?? null });
+				log.info(`[probe] WhatsApp accepted the still sticker, ${Math.round((still?.length ?? 0) / 1024)} KB`);
+			} catch (error) {
+				results.push({ step: 'sent still', ok: false, error: String(error?.message ?? error) });
+				log.warn(`[probe] WhatsApp refused the still sticker: ${error?.message ?? error}`);
+			}
+		}
+
 		for (const [label, content] of [
 			['with sound', sound ? { sticker, sound } : { sticker }],
 			['silent', { sticker }],
