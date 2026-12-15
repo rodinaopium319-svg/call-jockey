@@ -1,5 +1,5 @@
-import { basename } from 'node:path';
-import { listTracks, matchTracks } from './queue.js';
+import { listTracks, matchTracks, normalizeArabic, trackLabel } from './queue.js';
+import { isYoutubeUrl, openSearchAudio, openYtAudio } from './yt.js';
 
 export function parseCommand(text, prefix = '!') {
 	const trimmed = String(text ?? '').trim();
@@ -9,59 +9,145 @@ export function parseCommand(text, prefix = '!') {
 	return { name: parts[0].toLowerCase(), args: parts.slice(1), query: parts.slice(1).join(' ') };
 }
 
-export function helpText(prefix = '!') {
+/** The words he actually types, with or without the "!". */
+const SPOKEN = new Map([
+	['شغل', 'play'],
+	['شغلي', 'play'],
+	['play', 'play'],
+	['سكب', 'skip'],
+	['تخطي', 'skip'],
+	['skip', 'skip'],
+	['وقف', 'stop'],
+	['اقفل', 'stop'],
+	['stop', 'stop'],
+	['حاله', 'status'],
+	['حالة', 'status'],
+	['status', 'status'],
+	['مساعده', 'help'],
+	['help', 'help'],
+]);
+
+/** Reads a command written the way he writes it: "شغل مرجان مصطفى الجن" or "!play test". */
+export function parseSpokenCommand(text) {
+	const trimmed = String(text ?? '').trim();
+	if (!trimmed) return null;
+	const parts = trimmed.split(/\s+/).filter(Boolean);
+	const head = normalizeArabic(parts[0].replace(/^!/, ''));
+	const name = SPOKEN.get(head);
+	if (!name) return null;
+	return { name, args: parts.slice(1), query: parts.slice(1).join(' ') };
+}
+
+export function helpText() {
 	return [
-		`${prefix}play [words]  - call and play the matching file(s); no words plays everything`,
-		`${prefix}skip         - stop this file, start the next one`,
-		`${prefix}stop         - clear the queue and hang up`,
-		`${prefix}status       - what is playing and what is waiting`,
-		`${prefix}list         - the audio files on the bot`,
-		`${prefix}help         - this list`,
+		'شغل <كلام>  - يدور على الأغنية ويشغلها في المكالمة',
+		'سكب         - يشيل اللي بيشتغل ويجيب اللي بعده',
+		'وقف         - يفضي الطابور ويقفل المكالمة',
+		'حالة        - بيشتغل إيه وفي الطابور كام',
+		'!yt <لينك>  - يشغل لينك يوتيوب على طول',
 	].join('\n');
 }
 
 function fileList(names, limit = 20) {
-	if (names.length === 0) return 'No audio files in the media folder.';
+	if (names.length === 0) return 'مفيش ملفات صوت.';
 	const shown = names.slice(0, limit).map((name) => `- ${name}`);
-	if (names.length > limit) shown.push(`... and ${names.length - limit} more`);
+	if (names.length > limit) shown.push(`... و${names.length - limit} كمان`);
 	return shown.join('\n');
 }
 
+const SOURCE_AR = { YouTube: 'يوتيوب', SoundCloud: 'ساوند كلاود' };
+
+/** Why a source refused, in one short Arabic phrase. */
+export function arabicReason(text) {
+	const blob = String(text ?? '');
+	if (/sign-in|not a bot/i.test(blob)) return 'عايز تسجيل دخول';
+	if (/country/i.test(blob)) return 'محجوب في بلد السيرفر';
+	if (/private, removed, or unavailable/i.test(blob)) return 'مش متاح';
+	if (/no audio within/i.test(blob)) return 'مفيش صوت';
+	if (/Nothing matched/i.test(blob)) return 'مفيش نتايج';
+	if (/not a video|not a valid url/i.test(blob)) return 'مش لينك فيديو';
+	if (/cannot run yt-dlp/i.test(blob)) return 'مش قادر أشغّل برنامج التحميل';
+	return blob.split('\n')[0].slice(0, 90);
+}
+
+/** "YouTube: x · SoundCloud: y" with the source names and reasons in Arabic. */
+export function arabicProblems(message) {
+	return String(message ?? '')
+		.split(' · ')
+		.map((part) => {
+			const at = part.indexOf(':');
+			if (at === -1) return arabicReason(part);
+			const label = part.slice(0, at).trim();
+			const reason = part.slice(at + 1).trim();
+			return `${SOURCE_AR[label] ?? label}: ${arabicReason(reason)}`;
+		})
+		.join(' · ');
+}
+
 /** Runs one command and returns the reply text. */
-export async function runCommand({ command, dj, mediaDir, prefix = '!' }) {
+export async function runCommand({ command, dj, mediaDir }) {
 	switch (command.name) {
 		case 'play': {
 			const tracks = await matchTracks(mediaDir, command.query);
-			if (tracks.length === 0) {
+			if (tracks.length > 0) {
+				try {
+					const waiting = await dj.play(tracks);
+					const names = fileList(tracks.map((track) => trackLabel(track)), 5);
+					return `بشغّل ${tracks.length} ملف:\n${names}\n${waiting} في الطابور.`;
+				} catch (error) {
+					return `مقدرتش أبدأ: ${arabicReason(error?.message)}`;
+				}
+			}
+			if (!command.query) {
 				const names = await listTracks(mediaDir);
-				return command.query
-					? `Nothing matches "${command.query}".\n${fileList(names)}`
-					: `The media folder is empty.\n${fileList(names)}`;
+				return names.length === 0 ? 'مفيش ملفات في مجلد الصوت.' : `مفيش ملفات مطابقة.\n${fileList(names)}`;
 			}
 			try {
-				const waiting = await dj.play(tracks);
-				return `Calling and playing ${tracks.length} file(s):\n${fileList(tracks.map((track) => basename(track)), 5)}\n${waiting} waiting.`;
+				const found = await openSearchAudio(command.query);
+				try {
+					await dj.play([{ stream: found.stream, label: found.title, source: found.source }]);
+				} catch (error) {
+					return `مقدرتش أبدأ المكالمة: ${arabicReason(error?.message)}`;
+				}
+				return `بشغّل من ${SOURCE_AR[found.source] ?? found.source}: ${found.title}`;
 			} catch (error) {
-				return `Could not start: ${error?.message ?? error}`;
+				return `مش لاقي "${command.query}".\n${arabicProblems(error?.message)}`;
+			}
+		}
+		case 'yt': {
+			const link = command.args[0];
+			if (!link || !isYoutubeUrl(link)) {
+				return 'ابعت لينك يوتيوب: !yt https://youtu.be/xxxxxxxxxxx';
+			}
+			try {
+				const found = await openYtAudio(link, { source: 'YouTube' });
+				try {
+					await dj.play([{ stream: found.stream, label: found.title, source: found.source }]);
+				} catch (error) {
+					return `مقدرتش أبدأ المكالمة: ${arabicReason(error?.message)}`;
+				}
+				return `بشغّل من يوتيوب: ${found.title}`;
+			} catch (error) {
+				return `مش عارف أشغل اللينك ده.\n${arabicProblems(error?.message)}`;
 			}
 		}
 		case 'skip': {
 			const skipped = dj.skip();
-			return skipped ? `Skipped ${basename(skipped)}.` : 'Nothing was playing.';
+			return skipped ? `تخطيت: ${trackLabel(skipped)}` : 'مفيش حاجة شغالة.';
 		}
 		case 'stop': {
 			const dropped = await dj.stop();
-			return `Stopped and hung up (${dropped} queued file(s) dropped).`;
+			return `قفلت المكالمة (${dropped} اتشالوا من الطابور).`;
 		}
 		case 'status':
 			return dj.describe();
 		case 'list': {
 			const names = await listTracks(mediaDir);
-			return `${names.length} audio file(s):\n${fileList(names)}`;
+			return `${names.length} ملف:\n${fileList(names)}`;
 		}
 		case 'help':
-			return helpText(prefix);
+			return helpText();
 		default:
-			return `Unknown command "${command.name}".\n${helpText(prefix)}`;
+			return `مش فاهم "${command.name}".\n${helpText()}`;
 	}
 }

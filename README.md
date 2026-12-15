@@ -4,13 +4,14 @@ A WhatsApp bot that calls one number and plays your own audio files into the cal
 
 It runs on [Baileys](https://github.com/WhiskeySockets/Baileys) 7.2 and its `baileys-voip` package, which does the calling (signalling, media relay, MLow/Opus audio) inside WebAssembly. `node-datachannel` carries the media link and `ffmpeg` decodes your files.
 
-This first version does 1:1 calls only, plays local files only, and has no song search or download of any kind.
+It does 1:1 calls, plays files from its media folder, and can also search for a song by name and stream it straight into the call with `yt-dlp` (nothing is written to disk).
 
 ## What it does
 
 - Pairs the bot's own WhatsApp number once, by 8-character code, and keeps the session on disk.
 - On a command, calls the configured number and plays a file into the call.
-- Queues the files: when one finishes, the next one starts.
+- Queues the tracks: when one finishes, the next one starts.
+- Turns words into audio: local file first, then a YouTube search, then a SoundCloud search.
 - Hangs up when the queue is empty (configurable).
 - Logs every call state change (`offering -> ringing -> active -> ended`) to the console.
 
@@ -18,7 +19,7 @@ This first version does 1:1 calls only, plays local files only, and has no song 
 
 - A second WhatsApp number, **not** your main one, already registered in WhatsApp on some phone. The bot links to it as a linked device, exactly like WhatsApp Web does.
 - Node.js 20.18 or newer.
-- `ffmpeg` on the PATH.
+- `ffmpeg` and `yt-dlp` on the PATH (the Dockerfile installs both).
 - A place to run it that stays on: a phone with Termux, a small server, or Railway.
 
 ## Configuration
@@ -30,6 +31,10 @@ Everything comes from environment variables.
 | `BOT_NUMBER` | none | The bot's own number in international form, digits only (`201234567890`). Only needed to print the pairing code the first time. |
 | `OWNER_NUMBER` | none | The only number allowed to send commands, digits only. |
 | `TARGET_NUMBER` | `OWNER_NUMBER` | The number the bot calls. |
+| `OWNER_LID` | none | The owner's WhatsApp LID (the `1234@lid` id), if WhatsApp addresses his chat that way. Comma-separate several. |
+| `TARGET_LID` | first `OWNER_LID` | The LID the bot dials. WhatsApp refuses a call to a bare phone number, so this is what makes calls work. |
+| `YTDLP_PATH` | `yt-dlp` | The `yt-dlp` binary. |
+| `YT_START_TIMEOUT_MS` | `25000` | How long to wait for audio before giving up on a link or a search. |
 | `AUTH_DIR` | `./auth` | Where the WhatsApp session is stored. On a host, point it at the volume. |
 | `MEDIA_DIR` | `./media` | Where the audio files are. |
 | `COMMAND_PREFIX` | `!` | Command prefix. |
@@ -76,19 +81,22 @@ Send these from the owner's number, or from the bot's own chat with itself.
 
 | Command | What it does |
 | --- | --- |
-| `!play` | Call and play every file in the media folder, in name order. |
-| `!play omri` | Play the files whose name contains every word you typed, ignoring case. |
-| `!skip` | Stop the current file and start the next one. |
-| `!stop` | Clear the queue and hang up. |
-| `!status` | The call state, what is playing, what is waiting. |
+| `شغل` / `!play` | Call and play every file in the media folder, in name order. |
+| `شغل مرجان مصطفى الجن` / `!play omri` | Play the matching files; if nothing matches, search YouTube and then SoundCloud and stream the first hit. |
+| `!yt <link>` | Stream a YouTube link directly. |
+| `سكب` / `!skip` | Stop the current track and start the next one. |
+| `وقف` / `!stop` | Clear the queue and hang up. |
+| `حالة` / `!status` | The call state, what is playing, what is waiting. |
 | `!list` | The audio files the bot can see. |
 | `!help` | The command list. |
+
+Arabic file names match however they are typed: `مصطفى` and `مصطفي` are the same word to the bot, and diacritics are ignored. Replies are short and in Arabic.
 
 ## First test call
 
 1. Start the bot and wait for `[wa] connected`.
 2. Put one short file in `media/`, for example `media/test.mp3`.
-3. From your phone, message the bot number: `!play test`.
+3. From your phone, message the bot number: `شغل test` (or `!play test`).
 4. Your phone rings from the bot's number. Answer it.
 5. The log shows `[call] active: audio is going into the call now` and then `[queue] playing test.mp3`.
 6. When the file ends the bot hangs up (unless `AUTO_HANGUP_WHEN_QUEUE_EMPTY=false`).
@@ -125,7 +133,8 @@ Notes:
 - **Ban risk.** WhatsApp treats unofficial clients as a Terms of Service violation and can ban the number, temporarily or permanently. Use a number you can lose, and do not use your main number.
 - 1:1 calls only in this version. Group calls exist in `baileys-voip` but are not wired up here, and a WhatsApp group call holds 32 people at most.
 - `baileys-voip` is new (0.1.x, December 2026). If a call fails to connect, update the package first: relay fixes are landing every few days.
-- No song search, no downloading from any site. Files you put in `MEDIA_DIR` are the whole library.
+- **YouTube blocks data-centre IPs.** From a server, YouTube usually answers a search with "Sign in to confirm you're not a bot", so the bot falls back to SoundCloud, which works. Adding cookies would fix YouTube but ties the bot to an account, so it is not done yet.
+- A search streams; it does not download. Skipping or stopping kills `yt-dlp` and FFmpeg for that track.
 
 ## Layout
 
@@ -133,8 +142,10 @@ Notes:
 index.js        WhatsApp socket, pairing, command routing
 dj.js           one call, one audio player, the queue
 commands.js     command parsing and replies
-queue.js        the queue and the media folder
+queue.js        the queue, the media folder, Arabic-aware name matching
+yt.js           yt-dlp: links, searches, and the plain-words failure reasons
 config.js       environment variables
 logger.js       timestamped log lines
-queue.test.js   tests for the queue and the command parser
+queue.test.js   tests for the queue, the command parser and the Arabic replies
+yt.test.js      tests for link checks and the failure wording
 ```

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { TrackQueue, listTracks, matchTracks } from './queue.js';
-import { parseCommand } from './commands.js';
+import { arabicProblems, arabicReason, parseCommand, parseSpokenCommand } from './commands.js';
 
 test('the queue hands tracks out in order', () => {
 	const queue = new TrackQueue();
@@ -62,4 +62,34 @@ test('commands are read from the prefix', () => {
 	assert.equal(parseCommand('', '!'), null);
 	assert.equal(parseCommand('!stop', '?'), null);
 	assert.deepEqual(parseCommand('?stop', '?'), { name: 'stop', args: [], query: '' });
+});
+
+test('Arabic names match however they are typed', async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'media-'));
+	try {
+		await writeFile(path.join(dir, 'مصطفى الجن - الغابة.mp3'), 'x');
+		await writeFile(path.join(dir, 'other.mp3'), 'x');
+		assert.deepEqual((await matchTracks(dir, 'مصطفي الجن')).map((p) => path.basename(p)), ['مصطفى الجن - الغابة.mp3']);
+		assert.deepEqual((await matchTracks(dir, 'الغابة')).map((p) => path.basename(p)), ['مصطفى الجن - الغابة.mp3']);
+		assert.equal((await matchTracks(dir, 'nothing here')).length, 0);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('spoken Arabic commands are understood with or without the bang', () => {
+	assert.deepEqual(parseSpokenCommand('شغل مرجان مصطفى الجن'), { name: 'play', args: ['مرجان', 'مصطفى', 'الجن'], query: 'مرجان مصطفى الجن' });
+	assert.equal(parseSpokenCommand('!شغل')?.name, 'play');
+	assert.equal(parseSpokenCommand('سكب')?.name, 'skip');
+	assert.equal(parseSpokenCommand('وقف')?.name, 'stop');
+	assert.equal(parseSpokenCommand('حالة')?.name, 'status');
+	assert.equal(parseSpokenCommand('play something')?.name, 'play');
+	assert.equal(parseSpokenCommand('ازيك'), null);
+	assert.equal(parseSpokenCommand(''), null);
+});
+
+test('failures are explained in one short Arabic line', () => {
+	assert.equal(arabicReason('YouTube wants a sign-in for this video (it thinks the server is a bot).'), 'عايز تسجيل دخول');
+	assert.equal(arabicReason('YouTube blocks this video in the server\'s country.'), 'محجوب في بلد السيرفر');
+	assert.match(arabicProblems('YouTube: wants a sign-in · SoundCloud: no audio within 20 seconds'), /^يوتيوب: عايز تسجيل دخول · ساوند كلاود: مفيش صوت$/);
 });

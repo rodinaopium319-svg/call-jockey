@@ -6,7 +6,7 @@ import { createCallManager } from 'baileys-voip';
 import { callJid, config, jidFor, numberFromJid } from './config.js';
 import { log } from './logger.js';
 import { TrackQueue } from './queue.js';
-import { parseCommand, runCommand } from './commands.js';
+import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
@@ -32,6 +32,9 @@ function extractText(message) {
 		|| message.videoMessage?.caption
 		|| '';
 }
+
+/** The chat the last command came from, so a stream that fails mid-call can report there. */
+let lastChatJid = null;
 
 /** The owner's LID (WhatsApp's privacy id for the same person), learned at connect time. */
 let ownerLid = null;
@@ -91,7 +94,8 @@ async function isAllowed(message) {
 async function handleMessage(message) {
 	if (!message?.message || !message.key) return;
 	if (sentIds.has(message.key.id)) return;
-	const command = parseCommand(extractText(message.message), config.prefix);
+	const text = extractText(message.message);
+	const command = parseCommand(text, config.prefix) ?? parseSpokenCommand(text);
 	if (!command) return;
 	if (!(await isAllowed(message))) {
 		log.info(`[cmd] ignoring "${command.name}" from ${message.key.remoteJid}`);
@@ -101,11 +105,26 @@ async function handleMessage(message) {
 		log.warn('[cmd] command before the WhatsApp session was ready');
 		return;
 	}
+	lastChatJid = message.key.remoteJid;
 	log.info(`[cmd] ${command.name}${command.query ? ` ${command.query}` : ''} from ${message.key.remoteJid}`);
 	const reply = await runCommand({ command, dj: session.dj, mediaDir: config.mediaDir, prefix: config.prefix });
 	if (!config.replyInChat || !reply) return;
 	const sent = await session.sock.sendMessage(message.key.remoteJid, { text: reply }, { quoted: message });
 	rememberSent(sent?.key?.id);
+}
+
+/** Sends a message to the chat that last asked for something. Used for failures nobody is waiting on. */
+async function sendChat(text) {
+	if (!session?.sock || !text) return;
+	const jid = lastChatJid
+		?? (config.ownerLids[0] ? `${config.ownerLids[0]}@lid` : config.ownerNumber ? jidFor(config.ownerNumber) : null);
+	if (!jid) return;
+	try {
+		const sent = await session.sock.sendMessage(jid, { text });
+		rememberSent(sent?.key?.id);
+	} catch (error) {
+		log.warn(`[chat] could not send a notice: ${error?.message ?? error}`);
+	}
 }
 
 async function requestPairingCode(sock) {
@@ -175,6 +194,7 @@ async function start() {
 					offer.reject().catch((error) => log.warn('[call] could not decline:', error?.message ?? error));
 				});
 				session.dj = new DJ({
+					notify: (text) => sendChat(text),
 					calls: session.calls,
 					targetJid: callJid(),
 					queue: new TrackQueue(),

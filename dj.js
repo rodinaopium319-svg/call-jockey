@@ -1,6 +1,7 @@
-import { basename } from 'node:path';
 import { AudioPlayerStatus, CallStatus, createAudioPlayer, createAudioResource, entersState } from 'baileys-voip';
 import { log } from './logger.js';
+import { trackLabel } from './queue.js';
+import { openYtAudio } from './yt.js';
 
 function describeEnd(reason) {
 	if (!reason) return '';
@@ -17,7 +18,7 @@ function describeEnd(reason) {
  * file finishes the next one starts by itself.
  */
 export class DJ {
-	constructor({ calls, targetJid, queue, autoHangupWhenQueueEmpty = true, activeTimeoutMs = 45_000 }) {
+	constructor({ calls, targetJid, queue, autoHangupWhenQueueEmpty = true, activeTimeoutMs = 45_000, notify = () => {} }) {
 		this.calls = calls;
 		this.targetJid = targetJid;
 		this.queue = queue;
@@ -26,10 +27,12 @@ export class DJ {
 		this.call = null;
 		this.currentTrack = null;
 		this.connecting = null;
+		this.starting = false;
+		this.notify = notify;
 
 		this.player = createAudioPlayer();
 		this.player.on('stateChange', (oldState, newState) => {
-			const track = this.currentTrack ? basename(this.currentTrack) : 'nothing';
+			const track = trackLabel(this.currentTrack);
 			log.info(`[player] ${oldState.status} -> ${newState.status} (${track})`);
 			if (oldState.status !== AudioPlayerStatus.Idle && newState.status === AudioPlayerStatus.Idle) {
 				// A file finished or was stopped. Let the call that asked for it settle first.
@@ -42,9 +45,30 @@ export class DJ {
 	/** Adds tracks and makes sure a call is up and something is playing. Returns the queue length. */
 	async play(tracks) {
 		const list = Array.isArray(tracks) ? tracks : [tracks];
+		const first = list[0];
+		// Open a link before dialing, so a dead link fails in the chat instead of in a live call.
+		if (first && typeof first === 'object' && !first.stream && this.player.state.status === AudioPlayerStatus.Idle && !this.currentTrack) {
+			try {
+				first.stream = await openYtAudio(first.url);
+			} catch (error) {
+				this.notify(`مش عارف أشغّل ده: ${error?.message ?? error}`);
+				throw error;
+			}
+		}
 		this.queue.add(list);
-		await this.ensureCall();
-		if (this.player.state.status === AudioPlayerStatus.Idle) this.advance();
+		try {
+			await this.ensureCall();
+		} catch (error) {
+			for (const track of list) {
+				if (track?.stream) {
+					track.stream.destroy();
+					track.stream = null;
+				}
+			}
+			this.queue.clear();
+			throw error;
+		}
+		if (this.player.state.status === AudioPlayerStatus.Idle) void this.advance();
 		return this.queue.length;
 	}
 
@@ -79,8 +103,9 @@ export class DJ {
 		return call;
 	}
 
-	/** Starts the next queued file if the player is free. */
-	advance() {
+	/** Starts the next queued track if the player is free. */
+	async advance() {
+		if (this.starting) return;
 		if (this.player.state.status !== AudioPlayerStatus.Idle) return;
 		const track = this.queue.next();
 		if (!track) {
@@ -91,15 +116,34 @@ export class DJ {
 			}
 			return;
 		}
+		this.starting = true;
 		this.currentTrack = track;
 		try {
-			this.player.play(createAudioResource(track, { metadata: { track } }));
-			log.info(`[queue] playing ${basename(track)} (${this.queue.length} waiting)`);
+			const resource = await this.resourceFor(track);
+			if (this.currentTrack !== track) {
+				// Skipped or stopped while the stream was opening: drop it and carry on.
+				resource.destroy?.();
+				setImmediate(() => void this.advance());
+				return;
+			}
+			this.player.play(resource);
+			log.info(`[queue] playing ${trackLabel(track)} (${this.queue.length} waiting)`);
 		} catch (error) {
-			log.error(`[queue] cannot play ${basename(track)}:`, error?.message ?? error);
+			log.error(`[queue] cannot play ${trackLabel(track)}:`, error?.message ?? error);
 			this.currentTrack = null;
-			setImmediate(() => this.advance());
+			this.notify(`مقدرتش أشغّل ${trackLabel(track)}: ${error?.message ?? error}`);
+		} finally {
+			this.starting = false;
 		}
+		if (this.currentTrack === null) setImmediate(() => void this.advance());
+	}
+
+	/** Turns a queued track into something the player can read. */
+	async resourceFor(track) {
+		if (typeof track === 'string') return createAudioResource(track, { metadata: { track } });
+		const stream = track.stream ?? await openYtAudio(track.url);
+		track.stream = null;
+		return createAudioResource(stream, { metadata: { track } });
 	}
 
 	/** Stops the current file and starts the next one. Returns the file that was skipped. */
@@ -107,7 +151,7 @@ export class DJ {
 		const skipped = this.currentTrack;
 		this.currentTrack = null;
 		if (this.player.state.status !== AudioPlayerStatus.Idle) this.player.stop();
-		else this.advance();
+		else void this.advance();
 		return skipped;
 	}
 
@@ -140,10 +184,10 @@ export class DJ {
 		const call = this.call;
 		const lines = [`Call: ${call ? call.status : 'none'}`];
 		if (call?.state?.endReason) lines.push(`Ended: ${describeEnd(call.state.endReason)}`);
-		lines.push(`Playing: ${this.currentTrack ? basename(this.currentTrack) : 'nothing'}`);
+		lines.push(`Playing: ${trackLabel(this.currentTrack)}`);
 		lines.push(`Queue: ${this.queue.length}`);
 		if (this.queue.length > 0) {
-			lines.push(...this.queue.toArray().slice(0, 5).map((track, index) => `${index + 1}. ${basename(track)}`));
+			lines.push(...this.queue.toArray().slice(0, 5).map((track, index) => `${index + 1}. ${trackLabel(track)}`));
 		}
 		return lines.join('\n');
 	}
