@@ -8,6 +8,8 @@ import { log } from './logger.js';
 import { TrackQueue } from './queue.js';
 import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
+import { Permissions } from './perms.js';
+import { isAdminIn, isOwnerId, isPromoted, senderJids } from './access.js';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
 const sentIds = new Set();
@@ -32,6 +34,9 @@ function extractText(message) {
 		|| message.videoMessage?.caption
 		|| '';
 }
+
+/** Promotions, per group, kept on the volume. */
+const perms = new Permissions(config.permsFile);
 
 /** The chat the last command came from, so a stream that fails mid-call can report there. */
 let lastChatJid = null;
@@ -68,14 +73,20 @@ async function resolveOwnerLid(sock) {
 	log.warn('[cmd] no owner LID from WhatsApp; set OWNER_LID if his chat is addressed by LID');
 }
 
-/** Commands come from the owner's number, or from the bot's own chat with itself. */
+/**
+ * Who may command the bot.
+ *
+ * The owner, everywhere. In a group, also the people he promoted in that group, and the group's own
+ * admins when ADMINS_CAN_COMMAND is on. Everyone else is ignored without a reply.
+ */
 async function isAllowed(message) {
 	if (message.key.fromMe) return true;
+	const jids = senderJids(message);
+	if (jids.some((jid) => isOwnerId(jid, ownerLid))) return true;
 	if (!config.ownerNumber) return false;
-	const jids = [message.key.remoteJid, message.key.remoteJidAlt, message.key.senderPn].filter(Boolean);
-	if (jids.some((jid) => numberFromJid(jid) === config.ownerNumber)) return true;
+
 	for (const jid of jids) {
-		if (!jid.endsWith('@lid')) continue;
+		if (!String(jid).endsWith('@lid')) continue;
 		if (ownerLid && jid === ownerLid) return true;
 		if (config.ownerLids.includes(numberFromJid(jid))) {
 			ownerLid = jid;
@@ -88,26 +99,86 @@ async function isAllowed(message) {
 			return true;
 		}
 	}
+
+	const groupJid = message.key.remoteJid;
+	if (!String(groupJid ?? '').endsWith('@g.us')) return false;
+
+	if (isPromoted(perms, groupJid, jids)) return true;
+	if (config.adminsCanCommand && (await isGroupAdmin(groupJid, jids))) {
+		log.info(`[cmd] allowing a group admin in ${groupJid}`);
+		return true;
+	}
 	return false;
+}
+
+const groupCache = new Map();
+
+/** Group metadata, cached for a minute so a burst of commands does not refetch it. */
+async function groupInfo(groupJid) {
+	const hit = groupCache.get(groupJid);
+	if (hit && Date.now() - hit.at < 60_000) return hit.meta;
+	const meta = await session?.sock?.groupMetadata(groupJid).catch((error) => {
+		log.warn(`[group] could not read ${groupJid}: ${error?.message ?? error}`);
+		return null;
+	});
+	if (meta) groupCache.set(groupJid, { at: Date.now(), meta });
+	return meta;
+}
+
+/** True when one of these jids belongs to a group admin. */
+async function isGroupAdmin(groupJid, jids) {
+	const meta = await groupInfo(groupJid);
+	return isAdminIn(meta?.participants, jids);
+}
+
+/** Every id worth storing for a mentioned person: their LID and their phone number, when known. */
+async function resolveIds(target) {
+	const ids = new Set();
+	const jid = String(target ?? '').includes('@') ? String(target) : jidFor(target);
+	const digits = numberFromJid(jid);
+	if (digits) ids.add(digits);
+	try {
+		if (jid.endsWith('@lid')) {
+			const pn = await session?.sock?.signalRepository?.lidMapping?.getPNForLID(jid);
+			if (pn) ids.add(numberFromJid(pn));
+		} else {
+			const lid = await session?.sock?.signalRepository?.lidMapping?.getLIDForPN(jid);
+			if (lid) ids.add(numberFromJid(lid));
+		}
+	} catch {
+		// Resolution is best effort: the id he mentioned is enough on its own.
+	}
+	return [...ids].filter(Boolean);
 }
 
 async function handleMessage(message) {
 	if (!message?.message || !message.key) return;
 	if (sentIds.has(message.key.id)) return;
 	const text = extractText(message.message);
-	const command = parseCommand(text, config.prefix) ?? parseSpokenCommand(text);
+	const command = parseSpokenCommand(text) ?? parseCommand(text, config.prefix);
 	if (!command) return;
+	const chatJid = message.key.remoteJid;
+	const inGroup = String(chatJid ?? '').endsWith('@g.us');
+	const sender = senderJids(message).map((jid) => numberFromJid(jid)).join('/');
 	if (!(await isAllowed(message))) {
-		log.info(`[cmd] ignoring "${command.name}" from ${message.key.remoteJid}`);
+		log.info(`[cmd] ignoring "${command.name}" from ${sender || chatJid} in ${inGroup ? chatJid : 'direct'}`);
 		return;
 	}
 	if (!session?.dj) {
 		log.warn('[cmd] command before the WhatsApp session was ready');
 		return;
 	}
-	lastChatJid = message.key.remoteJid;
-	log.info(`[cmd] ${command.name}${command.query ? ` ${command.query}` : ''} from ${message.key.remoteJid}`);
-	const reply = await runCommand({ command, dj: session.dj, mediaDir: config.mediaDir, prefix: config.prefix });
+	lastChatJid = chatJid;
+	log.info(`[cmd] ${command.name}${command.query ? ` ${command.query}` : ''} from ${sender || 'owner'} in ${inGroup ? chatJid : 'direct'}`);
+	const context = {
+		isOwner: message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid)),
+		groupJid: inGroup ? chatJid : null,
+		mentions: message.message?.extendedTextMessage?.contextInfo?.mentionedJid ?? [],
+		perms,
+		resolveIds,
+		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
+	};
+	const reply = await runCommand({ command, dj: session.dj, mediaDir: config.mediaDir, prefix: config.prefix, context });
 	if (!config.replyInChat || !reply) return;
 	const sent = await session.sock.sendMessage(message.key.remoteJid, { text: reply }, { quoted: message });
 	rememberSent(sent?.key?.id);
@@ -168,6 +239,23 @@ async function start() {
 		}
 	});
 
+	sock.ev.on('group-participants.update', async (update) => {
+		const groupJid = update?.id;
+		const action = update?.action;
+		const touched = (update?.participants ?? [])
+			.map((participant) => (typeof participant === 'string' ? participant : participant?.id ?? participant?.jid))
+			.filter(Boolean);
+		const me = [sock.user?.id, sock.user?.lid].filter(Boolean).map((jid) => numberFromJid(jid));
+		const aboutMe = touched.some((jid) => me.includes(numberFromJid(jid)));
+		if (!aboutMe) return;
+		groupCache.delete(groupJid);
+		log.info(`[group] ${action} for the bot in ${groupJid}`);
+		if (action === 'remove' && session.dj?.targetJid === groupJid) {
+			log.info('[group] the bot was removed from the group that is playing, hanging up');
+			await session.dj.stop().catch((error) => log.warn('[group] could not hang up:', error?.message ?? error));
+		}
+	});
+
 	sock.ev.on('connection.update', async (update) => {
 		const { connection, lastDisconnect, qr } = update;
 
@@ -200,6 +288,7 @@ async function start() {
 					queue: new TrackQueue(),
 					autoHangupWhenQueueEmpty: config.autoHangupWhenQueueEmpty,
 					activeTimeoutMs: config.callActiveTimeoutMs,
+					groupActiveTimeoutMs: config.groupActiveTimeoutMs,
 				});
 			}
 		}
@@ -277,6 +366,7 @@ async function main() {
 	}
 	log.info(`[config] media folder: ${config.mediaDir}`);
 	log.info(`[config] session folder: ${config.authDir}`);
+	log.info(`[config] permissions file: ${config.permsFile} (group admins can command: ${config.adminsCanCommand})`);
 	log.info(`[config] calling: ${callJid()}`);
 	startQrPage();
 	await start();

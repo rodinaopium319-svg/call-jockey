@@ -49,6 +49,12 @@ export const config = {
 	callActiveTimeoutMs: Number(process.env.CALL_ACTIVE_TIMEOUT_MS || 45_000),
 	/** Hang up when the last queued file has finished. */
 	autoHangupWhenQueueEmpty: bool(process.env.AUTO_HANGUP_WHEN_QUEUE_EMPTY, true),
+	/** Where the per-group promotions are kept. Sits next to the session, on the volume. */
+	permsFile: process.env.PERMS_FILE || path.join(path.dirname(process.env.AUTH_DIR || path.resolve('auth')), 'permissions.json'),
+	/** Let a group's own admins command the bot, without being promoted by the owner. */
+	adminsCanCommand: bool(process.env.ADMINS_CAN_COMMAND, false),
+	/** How long to wait for a group call to become active. */
+	groupActiveTimeoutMs: Number(process.env.GROUP_ACTIVE_TIMEOUT_MS || 120_000),
 	/** Reply to commands in the chat. */
 	replyInChat: bool(process.env.REPLY_IN_CHAT, true),
 };

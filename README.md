@@ -37,7 +37,10 @@ Everything comes from environment variables.
 | `YT_START_TIMEOUT_MS` | `25000` | How long to wait for audio before giving up on a link or a search. |
 | `AUTH_DIR` | `./auth` | Where the WhatsApp session is stored. On a host, point it at the volume. |
 | `MEDIA_DIR` | `./media` | Where the audio files are. |
-| `COMMAND_PREFIX` | `!` | Command prefix. |
+| `COMMAND_PREFIX` | `!` | Command prefix. Arabic words work without it. |
+| `PERMS_FILE` | `permissions.json` next to `AUTH_DIR` | Where the per-group promotions are stored. With `AUTH_DIR=/data/auth` this lands on the volume as `/data/permissions.json`. |
+| `ADMINS_CAN_COMMAND` | `false` | Let a group's own admins command the bot without being promoted. |
+| `GROUP_ACTIVE_TIMEOUT_MS` | `120000` | How long a group call may take to become active before the bot hangs up. |
 | `CALL_ACTIVE_TIMEOUT_MS` | `45000` | How long to wait for the other side to answer. |
 | `AUTO_HANGUP_WHEN_QUEUE_EMPTY` | `true` | Hang up when the last file ends. |
 | `REPLY_IN_CHAT` | `true` | Answer commands in the chat. |
@@ -92,6 +95,31 @@ Send these from the owner's number, or from the bot's own chat with itself.
 
 Arabic file names match however they are typed: `مصطفى` and `مصطفي` are the same word to the bot, and diacritics are ignored. Replies are short and in Arabic.
 
+## Groups and who may command the bot
+
+Direct chat: only the owner (`OWNER_NUMBER` / `OWNER_LID`) and the bot's own chat with itself.
+
+Group: the owner, plus the people **he promoted in that group**. A promotion is per group: promoted in group A, that person can command the bot in group A only, and nowhere else. Everyone else is ignored completely, with no reply, even if the words are a valid command.
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `رفع مشرف @someone` | owner only | Lets that person command the bot in this group. |
+| `شيل مشرف @someone` | owner only | Takes that permission away. |
+
+The grants live in `PERMS_FILE` (on the volume), so a restart or a redeploy keeps them. A phone number works in place of a mention: `رفع مشرف 201234567890`.
+
+If you want a group's own admins to be able to command the bot without promoting them one by one, set `ADMINS_CAN_COMMAND=true`.
+
+## Group calls
+
+The bot must be a **member of the group** to join a group call, and the audio goes into the group call, so:
+
+1. Add the bot's number to the group (any member can add it; admin approval may be needed).
+2. In the group, send `شغل <song name>` (or `!play <words>`). The bot starts a group call in that group and streams into it.
+3. `سكب` / `وقف` work the same as in a direct chat. Only one call at a time: a command from another chat moves the bot there.
+
+If the bot is removed from the group while it is playing there, it hangs up and logs it. It does not need to be an admin, but it does have to stay in the group.
+
 ## First test call
 
 1. Start the bot and wait for `[wa] connected`.
@@ -131,7 +159,7 @@ Notes:
 ## Limits and risks
 
 - **Ban risk.** WhatsApp treats unofficial clients as a Terms of Service violation and can ban the number, temporarily or permanently. Use a number you can lose, and do not use your main number.
-- 1:1 calls only in this version. Group calls exist in `baileys-voip` but are not wired up here, and a WhatsApp group call holds 32 people at most.
+- Group calls are wired up (`placeGroupCall`), but a WhatsApp group call holds 32 people at most, and the bot has to be a member of the group.
 - `baileys-voip` is new (0.1.x, December 2026). If a call fails to connect, update the package first: relay fixes are landing every few days.
 - **YouTube blocks data-centre IPs.** From a server, YouTube usually answers a search with "Sign in to confirm you're not a bot", so the bot falls back to SoundCloud, which works. Adding cookies would fix YouTube but ties the bot to an account, so it is not done yet.
 - A search streams; it does not download. Skipping or stopping kills `yt-dlp` and FFmpeg for that track.
@@ -139,7 +167,9 @@ Notes:
 ## Layout
 
 ```
-index.js        WhatsApp socket, pairing, command routing
+index.js        WhatsApp socket, pairing, command routing, group events
+access.js       who may command the bot: owner, promoted people, group admins
+perms.js        per-group promotions, stored on the volume
 dj.js           one call, one audio player, the queue
 commands.js     command parsing and replies
 queue.js        the queue, the media folder, Arabic-aware name matching
@@ -148,4 +178,5 @@ config.js       environment variables
 logger.js       timestamped log lines
 queue.test.js   tests for the queue, the command parser and the Arabic replies
 yt.test.js      tests for link checks and the failure wording
+perms.test.js   tests for promotions, persistence and the owner-only commands
 ```

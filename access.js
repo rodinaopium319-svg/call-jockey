@@ -1,0 +1,32 @@
+import { config, numberFromJid } from './config.js';
+
+/** The jids that identify whoever sent a message, in a group or in a direct chat. */
+export function senderJids(message) {
+	const key = message?.key ?? {};
+	return [key.participant, key.participantAlt, key.senderPn, key.remoteJidAlt, key.remoteJid]
+		.filter(Boolean)
+		.filter((jid) => !String(jid).endsWith('@g.us'));
+}
+
+/** True for the owner's own number or LID. */
+export function isOwnerId(jid, ownerLid = null) {
+	const digits = numberFromJid(jid);
+	if (!digits) return false;
+	if (config.ownerNumber && digits === config.ownerNumber) return true;
+	if (config.ownerLids.includes(digits)) return true;
+	if (ownerLid && String(jid) === ownerLid) return true;
+	return false;
+}
+
+/** True when the sender was promoted by the owner in this group. */
+export function isPromoted(perms, groupJid, jids) {
+	return jids.map((jid) => numberFromJid(jid)).filter(Boolean).some((id) => perms.has(groupJid, id));
+}
+
+/** True when the sender is an admin of this group, given the group's participant list. */
+export function isAdminIn(participants, jids) {
+	const admins = (participants ?? [])
+		.filter((participant) => participant?.admin === 'admin' || participant?.admin === 'superadmin')
+		.map((participant) => numberFromJid(participant.id ?? participant.jid));
+	return jids.some((jid) => admins.includes(numberFromJid(jid)));
+}

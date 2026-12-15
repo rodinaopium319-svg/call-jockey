@@ -9,6 +9,13 @@ export function parseCommand(text, prefix = '!') {
 	return { name: parts[0].toLowerCase(), args: parts.slice(1), query: parts.slice(1).join(' ') };
 }
 
+/** Two-word phrases first: "رفع مشرف @someone". */
+const SPOKEN_PAIRS = new Map([
+	['رفع مشرف', 'promote'],
+	['شيل مشرف', 'demote'],
+	['مسح مشرف', 'demote'],
+]);
+
 /** The words he actually types, with or without the "!". */
 const SPOKEN = new Map([
 	['شغل', 'play'],
@@ -32,8 +39,10 @@ export function parseSpokenCommand(text) {
 	const trimmed = String(text ?? '').trim();
 	if (!trimmed) return null;
 	const parts = trimmed.split(/\s+/).filter(Boolean);
-	const head = normalizeArabic(parts[0].replace(/^!/, ''));
-	const name = SPOKEN.get(head);
+	const first = normalizeArabic(parts[0].replace(/^!/, ''));
+	const pair = parts.length > 1 ? SPOKEN_PAIRS.get(`${first} ${normalizeArabic(parts[1])}`) : undefined;
+	if (pair) return { name: pair, args: parts.slice(2), query: parts.slice(2).join(' ') };
+	const name = SPOKEN.get(first);
 	if (!name) return null;
 	return { name, args: parts.slice(1), query: parts.slice(1).join(' ') };
 }
@@ -45,6 +54,8 @@ export function helpText() {
 		'وقف         - يفضي الطابور ويقفل المكالمة',
 		'حالة        - بيشتغل إيه وفي الطابور كام',
 		'!yt <لينك>  - يشغل لينك يوتيوب على طول',
+		'رفع مشرف @شخص - يديله صلاحية يشغل في الجروب ده',
+		'شيل مشرف @شخص - يشيل الصلاحية منه',
 	].join('\n');
 }
 
@@ -85,13 +96,13 @@ export function arabicProblems(message) {
 }
 
 /** Runs one command and returns the reply text. */
-export async function runCommand({ command, dj, mediaDir }) {
+export async function runCommand({ command, dj, mediaDir, context = {} }) {
 	switch (command.name) {
 		case 'play': {
 			const tracks = await matchTracks(mediaDir, command.query);
 			if (tracks.length > 0) {
 				try {
-					const waiting = await dj.play(tracks);
+					const waiting = await dj.play(tracks, { target: context?.target });
 					const names = fileList(tracks.map((track) => trackLabel(track)), 5);
 					return `بشغّل ${tracks.length} ملف:\n${names}\n${waiting} في الطابور.`;
 				} catch (error) {
@@ -105,7 +116,7 @@ export async function runCommand({ command, dj, mediaDir }) {
 			try {
 				const found = await openSearchAudio(command.query);
 				try {
-					await dj.play([{ stream: found.stream, label: found.title, source: found.source }]);
+					await dj.play([{ stream: found.stream, label: found.title, source: found.source }], { target: context?.target });
 				} catch (error) {
 					return `مقدرتش أبدأ المكالمة: ${arabicReason(error?.message)}`;
 				}
@@ -122,7 +133,7 @@ export async function runCommand({ command, dj, mediaDir }) {
 			try {
 				const found = await openYtAudio(link, { source: 'YouTube' });
 				try {
-					await dj.play([{ stream: found.stream, label: found.title, source: found.source }]);
+					await dj.play([{ stream: found.stream, label: found.title, source: found.source }], { target: context?.target });
 				} catch (error) {
 					return `مقدرتش أبدأ المكالمة: ${arabicReason(error?.message)}`;
 				}
@@ -130,6 +141,22 @@ export async function runCommand({ command, dj, mediaDir }) {
 			} catch (error) {
 				return `مش عارف أشغل اللينك ده.\n${arabicProblems(error?.message)}`;
 			}
+		}
+		case 'promote':
+		case 'demote': {
+			if (!context.isOwner) return 'الأمر ده لصاحب البوت بس.';
+			if (!context.groupJid) return 'الرفع والشيل بيحصلوا جوه جروب.';
+			const who = context.mentions?.[0] ?? command.args.find((arg) => /\d{8,}/.test(arg));
+			if (!who) return command.name === 'promote' ? 'اعمل منشن: رفع مشرف @الشخص' : 'اعمل منشن: شيل مشرف @الشخص';
+			const ids = await context.resolveIds(who);
+			if (ids.length === 0) return 'مش عارف أطلع رقم الشخص ده.';
+			const label = ids[0];
+			if (command.name === 'promote') {
+				const added = await context.perms.add(context.groupJid, ids);
+				return added.length > 0 ? `تم: ${label} بقى يقدر يشغل في الجروب ده.` : `${label} مشرف هنا خلاص.`;
+			}
+			const removed = await context.perms.remove(context.groupJid, ids);
+			return removed.length > 0 ? `تم شيل ${label}.` : `${label} مكانش مشرف هنا.`;
 		}
 		case 'skip': {
 			const skipped = dj.skip();

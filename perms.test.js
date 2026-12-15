@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+process.env.OWNER_NUMBER = '201141706613';
+process.env.OWNER_LID = '9501222674466';
+
+const { Permissions } = await import('./perms.js');
+const { isAdminIn, isOwnerId, isPromoted, senderJids } = await import('./access.js');
+const { runCommand } = await import('./commands.js');
+
+const GROUP_A = '120363000000000001@g.us';
+const GROUP_B = '120363000000000002@g.us';
+
+test('a promotion counts in its own group only', async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'perms-'));
+	try {
+		const perms = new Permissions(path.join(dir, 'permissions.json'));
+		await perms.add(GROUP_A, ['111222333']);
+		assert.equal(perms.has(GROUP_A, '111222333'), true);
+		assert.equal(perms.has(GROUP_B, '111222333'), false);
+		assert.deepEqual(perms.list(GROUP_A), ['111222333']);
+		assert.deepEqual(perms.list(GROUP_B), []);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('promotions survive a restart', async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'perms-'));
+	try {
+		const file = path.join(dir, 'permissions.json');
+		const first = new Permissions(file);
+		await first.add(GROUP_A, ['111222333']);
+		await first.add(GROUP_B, ['444555666']);
+		const second = new Permissions(file);
+		await second.ready;
+		assert.equal(second.has(GROUP_A, '111222333'), true);
+		assert.equal(second.has(GROUP_B, '444555666'), true);
+		assert.equal(second.has(GROUP_A, '444555666'), false);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('revoking works and leaves the other group alone', async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'perms-'));
+	try {
+		const perms = new Permissions(path.join(dir, 'permissions.json'));
+		await perms.add(GROUP_A, ['111222333']);
+		await perms.add(GROUP_B, ['111222333']);
+		assert.deepEqual(await perms.remove(GROUP_A, ['111222333']), ['111222333']);
+		assert.equal(perms.has(GROUP_A, '111222333'), false);
+		assert.equal(perms.has(GROUP_B, '111222333'), true);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('the owner is recognised by number and by LID, and nobody else is', () => {
+	assert.equal(isOwnerId('201141706613@s.whatsapp.net'), true);
+	assert.equal(isOwnerId('9501222674466@lid'), true);
+	assert.equal(isOwnerId('111222333@lid'), false);
+	assert.equal(isOwnerId(''), false);
+});
+
+test('a group sender is identified by the participant, never by the group', () => {
+	const jids = senderJids({ key: { remoteJid: GROUP_A, participant: '111222333@lid', fromMe: false } });
+	assert.deepEqual(jids, ['111222333@lid']);
+	assert.equal(isPromoted({ has: (group, id) => group === GROUP_A && id === '111222333' }, GROUP_A, jids), true);
+	assert.equal(isPromoted({ has: () => false }, GROUP_A, jids), false);
+});
+
+test('group admins are only trusted when the setting says so', () => {
+	const participants = [
+		{ id: '111222333@lid', admin: 'superadmin' },
+		{ id: '444555666@lid', admin: null },
+	];
+	assert.equal(isAdminIn(participants, ['111222333@lid']), true);
+	assert.equal(isAdminIn(participants, ['444555666@lid']), false);
+	assert.equal(isAdminIn(undefined, ['111222333@lid']), false);
+});
+
+test('only the owner can promote, and a promotion is written for that group', async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'perms-'));
+	try {
+		const perms = new Permissions(path.join(dir, 'permissions.json'));
+		const base = {
+			perms,
+			groupJid: GROUP_A,
+			mentions: ['111222333@lid'],
+			resolveIds: async (jid) => [String(jid).split('@')[0]],
+		};
+		const refused = await runCommand({
+			command: { name: 'promote', args: [], query: '' },
+			dj: {},
+			mediaDir: dir,
+			context: { ...base, isOwner: false },
+		});
+		assert.match(refused, /صاحب البوت/);
+		assert.equal(perms.has(GROUP_A, '111222333'), false);
+
+		const done = await runCommand({
+			command: { name: 'promote', args: [], query: '' },
+			dj: {},
+			mediaDir: dir,
+			context: { ...base, isOwner: true },
+		});
+		assert.match(done, /بقى يقدر يشغل/);
+		assert.equal(perms.has(GROUP_A, '111222333'), true);
+		assert.equal(perms.has(GROUP_B, '111222333'), false);
+
+		const revoked = await runCommand({
+			command: { name: 'demote', args: [], query: '' },
+			dj: {},
+			mediaDir: dir,
+			context: { ...base, isOwner: true },
+		});
+		assert.match(revoked, /تم شيل/);
+		assert.equal(perms.has(GROUP_A, '111222333'), false);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});

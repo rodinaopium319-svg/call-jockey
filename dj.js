@@ -18,9 +18,11 @@ function describeEnd(reason) {
  * file finishes the next one starts by itself.
  */
 export class DJ {
-	constructor({ calls, targetJid, queue, autoHangupWhenQueueEmpty = true, activeTimeoutMs = 45_000, notify = () => {} }) {
+	constructor({ calls, targetJid, targetKind = 'direct', queue, autoHangupWhenQueueEmpty = true, activeTimeoutMs = 45_000, groupActiveTimeoutMs = 120_000, notify = () => {} }) {
 		this.calls = calls;
 		this.targetJid = targetJid;
+		this.targetKind = targetKind;
+		this.groupActiveTimeoutMs = groupActiveTimeoutMs;
 		this.queue = queue;
 		this.autoHangup = autoHangupWhenQueueEmpty;
 		this.activeTimeoutMs = activeTimeoutMs;
@@ -43,8 +45,17 @@ export class DJ {
 	}
 
 	/** Adds tracks and makes sure a call is up and something is playing. Returns the queue length. */
-	async play(tracks) {
+	async play(tracks, { target } = {}) {
 		const list = Array.isArray(tracks) ? tracks : [tracks];
+		if (target?.jid && target.jid !== this.targetJid) {
+			// A command from another chat takes the bot there: one call at a time.
+			if (this.call || this.queue.length > 0 || this.player.state.status !== AudioPlayerStatus.Idle) {
+				log.info(`[call] moving from ${this.targetJid} to ${target.jid}`);
+				await this.stop();
+			}
+			this.targetJid = target.jid;
+			this.targetKind = target.kind === 'group' ? 'group' : 'direct';
+		}
 		const first = list[0];
 		// Open a link before dialing, so a dead link fails in the chat instead of in a live call.
 		if (first && typeof first === 'object' && !first.stream && this.player.state.status === AudioPlayerStatus.Idle && !this.currentTrack) {
@@ -82,18 +93,22 @@ export class DJ {
 	}
 
 	async placeCall() {
-		log.info(`[call] calling ${this.targetJid}`);
-		const call = await this.calls.place(this.targetJid);
+		const group = this.targetKind === 'group';
+		log.info(`[call] ${group ? 'group call in' : 'calling'} ${this.targetJid}`);
+		const call = group ? await this.calls.placeGroupCall(this.targetJid) : await this.calls.place(this.targetJid);
 		this.call = call;
+		call.on?.('participantJoin', (participant) => log.info(`[call] joined: ${participant?.jid ?? 'someone'}`));
+		call.on?.('participantLeave', (participant) => log.info(`[call] left: ${participant?.jid ?? 'someone'}`));
 		call.on('stateChange', (oldState, newState) => {
 			const why = newState.endReason ? ` (${describeEnd(newState.endReason)})` : '';
 			log.info(`[call] ${oldState.status} -> ${newState.status}${why}`);
 			if (newState.status === CallStatus.Ended) this.onCallEnded(newState.endReason);
 		});
+		const waitMs = group ? this.groupActiveTimeoutMs : this.activeTimeoutMs;
 		try {
-			await entersState(call, CallStatus.Active, this.activeTimeoutMs);
+			await entersState(call, CallStatus.Active, waitMs);
 		} catch {
-			log.warn(`[call] not answered within ${Math.round(this.activeTimeoutMs / 1000)}s, hanging up`);
+			log.warn(`[call] not active within ${Math.round(waitMs / 1000)}s, hanging up`);
 			await call.hangup().catch(() => {});
 			if (this.call === call) this.call = null;
 			throw new Error('The call was not answered.');
@@ -182,7 +197,7 @@ export class DJ {
 	/** A short plain-text summary for the chat. */
 	describe() {
 		const call = this.call;
-		const lines = [`Call: ${call ? call.status : 'none'}`];
+		const lines = [`Call: ${call ? call.status : 'none'}${call ? ` (${this.targetKind} ${this.targetJid})` : ''}`];
 		if (call?.state?.endReason) lines.push(`Ended: ${describeEnd(call.state.endReason)}`);
 		lines.push(`Playing: ${trackLabel(this.currentTrack)}`);
 		lines.push(`Queue: ${this.queue.length}`);
