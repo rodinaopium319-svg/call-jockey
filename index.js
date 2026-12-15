@@ -335,7 +335,7 @@ async function runMenuCommand({ chatJid, message, senderIds }) {
 }
 
 /** The line the bot answers with when one of his own people says «بوت». */
-const BOT_SIGNATURE = 'انا اصنع و انت تستخدم #عبوووودي ♥';
+const BOT_SIGNATURE = 'مزاجك على إيدي، قولي عايز إيه';
 
 /**
  * Answers «بوت» with his line, for the owner and the people he promoted, and nobody else.
