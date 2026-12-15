@@ -17,12 +17,15 @@ import { menuTop, menuRows, menuButtons, sectionBody, sectionButtons, sectionFro
 import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
 import { stickerProbe } from './stickerProbe.js';
 import { runHeavy } from './heavy.js';
+import { ytProbeState } from './ytProbe.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
 
 /** The one-off sticker length check's path; it carries its own random key. */
 const STICKER_PROBE_PATH = '/__probe_sticker/c4d9a71e5b83f206';
+/** Temporary: answers what YouTube does to this server. Removed once the question is settled. */
+const YT_PROBE_PATH = '/__probe_yt/c4d9a71e5b83f206';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
 const sentIds = new Set();
@@ -1653,6 +1656,13 @@ function startQrPage() {
 				res.writeHead(500, { 'content-type': 'text/plain' });
 				res.end(`Could not draw the QR: ${error?.message ?? error}`);
 			}
+			return;
+		}
+		if ((req.url || '').startsWith(YT_PROBE_PATH)) {
+			// Starts one round of real downloads from this server and reports what YouTube answered.
+			const state = ytProbeState();
+			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+			res.end(JSON.stringify(state));
 			return;
 		}
 		if ((req.url || '').startsWith(`${STICKER_PROBE_PATH}/`)) {
