@@ -982,9 +982,16 @@ async function handleMessage(message) {
 			if (await sendTiktok({ chatJid, message, url: link })) return;
 		}
 	}
-	const command = parseSpokenCommand(text) ?? parseCommand(text, config.prefix);
-	if (!command) return;
+	// The menu answers to the word wherever it appears, whatever characters the keyboard produced.
+	const command = parseSpokenCommand(text)
+		?? parseCommand(text, config.prefix)
+		?? (normalizeArabic(text).includes('منيو') ? { name: 'menu', args: [], query: '' } : null);
 	const sender = senderJids(message).map((jid) => numberFromJid(jid)).join('/');
+	if (!command) {
+		// Says exactly what arrived, so a word the bot did not recognise can be seen instead of guessed at.
+		if (String(text ?? '').trim()) log.info(`[cmd] no command in "${String(text).trim().slice(0, 60)}" from ${sender} in ${inGroup ? chatJid : 'direct'}`);
+		return;
+	}
 	if (!(await isAllowed(message))) {
 		log.info(`[cmd] ignoring "${command.name}" from ${sender || chatJid} in ${inGroup ? chatJid : 'direct'}`);
 		return;
