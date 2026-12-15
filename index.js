@@ -172,24 +172,52 @@ function cleanName(value) {
 	return String(value ?? '').replace(INVISIBLE_CHARS, '').trim();
 }
 
-/**
- * The name to put on a whisper, taken from the person who sent the command.
- *
- * In a group the name he goes by there is the right one, so that comes first, then the name his own
- * phone sends, then his number. A whisper that reads "من :" tells the person nothing.
- */
-async function senderNameFor({ message, senderIds, chatJid }) {
-	const ids = senderIds?.length ? senderIds : senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
-	const meta = chatJid ? await groupInfo(chatJid) : null;
+/** The name a group gives someone, by any of the ids he is known as there. */
+function participantName(meta, ids) {
 	for (const participant of meta?.participants ?? []) {
-		const id = numberFromJid(participant?.id ?? '') || numberFromJid(participant?.lid ?? '');
-		if (!id || !ids.includes(id)) continue;
+		const id = numberFromJid(participant?.id ?? '');
+		const lid = numberFromJid(participant?.lid ?? '');
+		if (!id && !lid) continue;
+		if (!ids.includes(id) && !ids.includes(lid)) continue;
 		const name = cleanName(participant?.name) || cleanName(participant?.notify) || cleanName(participant?.verifiedName);
 		if (name) return name;
 	}
+	return '';
+}
+
+/**
+ * The name to put on a whisper, taken from the person who sent the command.
+ *
+ * The name he goes by in that group is the right one, so it comes first, then the name his own phone
+ * sends, then whatever the bot has saved for him, and only then his number. A bare LID number is not
+ * a name: it is long, it means nothing to the person reading the whisper, and it never gets used
+ * while a phone number can be found instead.
+ */
+async function senderNameFor({ message, senderIds, chatJid }) {
+	const jids = senderJids(message);
+	const ids = senderIds?.length ? senderIds : jids.map((jid) => numberFromJid(jid)).filter(Boolean);
+	const meta = chatJid ? await groupInfo(chatJid) : null;
+	const fromGroup = participantName(meta, ids);
+	if (fromGroup) return fromGroup;
+
 	const push = cleanName(message?.pushName);
 	if (push) return push;
-	return ids[0] || 'حد';
+
+	const contacts = session?.sock?.store?.contacts ?? {};
+	for (const jid of jids) {
+		const contact = contacts[jid];
+		const name = cleanName(contact?.name) || cleanName(contact?.notify) || cleanName(contact?.verifiedName);
+		if (name) return name;
+	}
+
+	for (const jid of jids) {
+		if (!String(jid).endsWith('@lid')) continue;
+		const number = numberFromJid(await pnForLid(jid) ?? '');
+		if (number) return number;
+	}
+
+	const phone = jids.filter((jid) => !String(jid).endsWith('@lid')).map((jid) => numberFromJid(jid)).find(Boolean);
+	return phone || ids[0] || 'حد';
 }
 
 /**
@@ -510,7 +538,7 @@ async function runWhisperCommand({ chatJid, text, quoted, senderName, senderIds,
 		dmJid,
 	});
 	log.info(`[whisper] waiting for the text from ${dmJid} for ${quoted.participant} in ${chatJid}`);
-	const who = quoted.participant.split('@')[0];
+	const who = participantName(meta, [numberFromJid(quoted.participant)]) || quoted.participant.split('@')[0];
 	const replaced = previous ? 'استبدلت الهمسة اللي قبل كده. ' : '';
 	await sendDm(`${replaced}تمام. جروب "${groupName}"، للشخص ${who}. اكتب الرسالة هنا، أو الغاء لو غيرت رأيك.`, dmJid);
 }
