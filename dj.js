@@ -35,6 +35,7 @@ export class DJ {
 		this.answered = false;
 		this.volume = 1;
 		this.currentResource = null;
+		this.idleTimer = null;
 		this.notify = notify;
 
 		this.player = createAudioPlayer();
@@ -46,12 +47,17 @@ export class DJ {
 				setImmediate(() => this.advance());
 			}
 		});
-		this.player.on('error', (error) => log.error('[player] error:', error?.message ?? error));
+		this.player.on('error', (error) => {
+			// The player stops itself on an error, which used to reach the auto-hangup path.
+			log.error('[player] error:', error?.message ?? error);
+			this.notify(`في مشكلة في الصوت: ${error?.message ?? error}`);
+		});
 	}
 
 	/** Adds tracks and makes sure a call is up and something is playing. Returns the queue length. */
 	async play(tracks, { target } = {}) {
 		const list = Array.isArray(tracks) ? tracks : [tracks];
+		this.cancelIdleHangup();
 		const liveAnswered = this.answered && this.call && this.call.status !== CallStatus.Ended;
 		if (target?.jid && target.jid !== this.targetJid && !liveAnswered) {
 			// A command from another chat takes the bot there: one call at a time.
@@ -159,6 +165,32 @@ export class DJ {
 		return call;
 	}
 
+	/**
+	 * Hangs up only after the queue has stayed empty for a moment.
+	 *
+	 * A skip tears the old resource down before the next one is registered, and the player briefly
+	 * reports Idle in between. Hanging up on that first Idle ended calls a few seconds into the next
+	 * track, so the decision waits for a quiet second instead.
+	 */
+	scheduleIdleHangup() {
+		if (!this.autoHangup || !this.call || this.answered) return;
+		this.cancelIdleHangup();
+		this.idleTimer = setTimeout(() => {
+			this.idleTimer = null;
+			if (this.queue.length > 0 || this.starting || this.currentTrack) return;
+			if (this.player.state.status !== AudioPlayerStatus.Idle) return;
+			if (!this.call) return;
+			log.info('[queue] empty and nothing playing, hanging up');
+			void this.stop();
+		}, 1500);
+	}
+
+	cancelIdleHangup() {
+		if (!this.idleTimer) return;
+		clearTimeout(this.idleTimer);
+		this.idleTimer = null;
+	}
+
 	/** Sets the gain as a percentage, 0 to 200. Applies to the track that is playing, no restart. */
 	setVolumePercent(percent) {
 		const clamped = Math.max(0, Math.min(200, Math.round(Number(percent) || 0)));
@@ -180,12 +212,10 @@ export class DJ {
 		const track = this.queue.next();
 		if (!track) {
 			this.currentTrack = null;
-			if (this.autoHangup && this.call && !this.answered) {
-				log.info('[queue] empty, hanging up');
-				void this.stop();
-			}
+			this.scheduleIdleHangup();
 			return;
 		}
+		this.cancelIdleHangup();
 		this.starting = true;
 		this.currentTrack = track;
 		try {
@@ -230,6 +260,7 @@ export class DJ {
 
 	/** Clears the queue, stops the player and hangs up. Returns how many files were dropped. */
 	async stop() {
+		this.cancelIdleHangup();
 		const dropped = this.queue.clear();
 		this.currentTrack = null;
 		this.currentResource = null;
@@ -246,6 +277,7 @@ export class DJ {
 
 	/** The call ended. Our own hangup is already reported by stop(). */
 	onCallEnded(reason) {
+		this.cancelIdleHangup();
 		const local = reason?.by === 'local';
 		this.call = null;
 		this.answered = false;

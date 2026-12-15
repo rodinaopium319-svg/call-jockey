@@ -33,3 +33,25 @@ test('the volume commands reply with the new percentage', async () => {
 	assert.equal(await run(dj, 'louder', ['130']), 'الصوت: 130%');
 	assert.equal(await run(dj, 'louder'), 'الصوت: 150%');
 });
+
+test('a skip does not hang the call up while the next track starts', async () => {
+	const dj = makeDj();
+	let hungUp = false;
+	dj.call = { status: 'active', hangup: async () => { hungUp = true; } };
+	dj.currentTrack = 'next-track';
+	dj.scheduleIdleHangup();
+	await new Promise((resolve) => setTimeout(resolve, 1700));
+	assert.equal(hungUp, false, 'the call must stay up while a track is playing');
+	dj.currentTrack = null;
+	dj.cancelIdleHangup();
+});
+
+test('an empty queue does hang up, after a pause', async () => {
+	const dj = makeDj();
+	let hungUp = false;
+	dj.call = { status: 'active', hangup: async () => { hungUp = true; } };
+	dj.scheduleIdleHangup();
+	assert.equal(hungUp, false, 'not immediately');
+	await new Promise((resolve) => setTimeout(resolve, 1800));
+	assert.equal(hungUp, true);
+});
