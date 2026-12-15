@@ -198,35 +198,31 @@ async function handleMessage(message) {
 /**
  * Tries to enter a group call that is already running (WhatsApp's joinable voice chat).
  *
- * `baileys-voip` has no documented call for this: its only group entry points are placing a ringing
- * group call, which WhatsApp refuses on this account with error 427, and answering a retained group
- * invitation. This goes through the engine's own invitation path with the id the notice carried, and
- * says plainly in the chat when WhatsApp will not have it.
+ * `baileys-voip` has no documented call for joining a room. Its only group entry points are placing
+ * a ringing group call, which WhatsApp refuses on this account with error 427, and answering a
+ * retained group invitation. A voice chat only sends an `offer_notice`, which the engine never
+ * registers as an offer, so `accept(callId)` answers "no pending offer". What is left is an offer
+ * bound to the group with an empty ring list: joining without ringing anyone.
  */
 async function joinLiveGroupCall(notice) {
-	const engine = session?.calls?.engine;
 	const manager = session?.calls;
-	if (session?.dj?.answered && session.dj.targetJid === notice.from) return session.dj.call;
-	if (!engine?.acceptGroupInvite || !engine?.accept || typeof manager?.track !== 'function') {
-		log.warn('[call] this baileys-voip build exposes no way to join a live group call');
-		await sendChat('مقدرش أدخل دردشة صوتية شغالة. baileys-voip مش بيسمح بكده.');
+	const groupJid = notice.from;
+	if (session?.dj?.answered && session.dj.targetJid === groupJid) return session.dj.call;
+	if (typeof manager?.placeGroupCall !== 'function') {
+		log.warn('[call] this baileys-voip build cannot join a group call');
+		await sendChat('مقدرش أدخل دردشة صوتية شغالة.');
 		return null;
 	}
+	// A notice carries no offer the engine retained, so accepting its id cannot work ("no pending
+	// offer"). The one remaining way in is an offer bound to the group that rings nobody.
 	try {
-		await engine.acceptGroupInvite(notice.callId);
-		log.info(`[call] preaccepted the group call notice ${notice.callId}`);
-	} catch (error) {
-		log.warn(`[call] WhatsApp refused the group invite: ${error?.message ?? error}`);
-	}
-	try {
-		const wire = await engine.accept(notice.callId, false);
-		const call = manager.track(wire, 'outgoing', 'group', {});
-		session.dj?.adopt(call, { kind: 'group', jid: notice.from });
-		log.info(`[call] joined the live group call in ${notice.from}`);
+		const call = await manager.placeGroupCall([], { group: groupJid });
+		session.dj?.adopt(call, { kind: 'group', jid: groupJid });
+		log.info(`[call] joined the open group call in ${groupJid} without ringing anyone`);
 		await sendChat('دخلت الدردشة الصوتية. ابعت شغل <اسم الأغنية> وأنا هشغلها.');
 		return call;
 	} catch (error) {
-		log.warn(`[call] could not join the live group call: ${error?.message ?? error}`);
+		log.warn(`[call] could not join the open group call: ${error?.message ?? error}`);
 		await sendChat(`حاولت أدخل الدردشة الصوتية ومقدرتش: ${error?.message ?? error}`);
 		return null;
 	}
