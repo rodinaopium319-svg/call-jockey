@@ -165,6 +165,33 @@ async function resolveIds(target) {
 	return [...ids].filter(Boolean);
 }
 
+/** Names WhatsApp sends carry invisible padding; a name of only padding is no name at all. */
+const INVISIBLE_CHARS = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+function cleanName(value) {
+	return String(value ?? '').replace(INVISIBLE_CHARS, '').trim();
+}
+
+/**
+ * The name to put on a whisper, taken from the person who sent the command.
+ *
+ * In a group the name he goes by there is the right one, so that comes first, then the name his own
+ * phone sends, then his number. A whisper that reads "من :" tells the person nothing.
+ */
+async function senderNameFor({ message, senderIds, chatJid }) {
+	const ids = senderIds?.length ? senderIds : senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
+	const meta = chatJid ? await groupInfo(chatJid) : null;
+	for (const participant of meta?.participants ?? []) {
+		const id = numberFromJid(participant?.id ?? '') || numberFromJid(participant?.lid ?? '');
+		if (!id || !ids.includes(id)) continue;
+		const name = cleanName(participant?.name) || cleanName(participant?.notify) || cleanName(participant?.verifiedName);
+		if (name) return name;
+	}
+	const push = cleanName(message?.pushName);
+	if (push) return push;
+	return ids[0] || 'حد';
+}
+
 async function handleMessage(message) {
 	if (!message?.message || !message.key) return;
 	if (sentIds.has(message.key.id)) return;
@@ -200,12 +227,13 @@ async function handleMessage(message) {
 		return;
 	}
 	if (command.name === 'whisper') {
+		const senderIds = senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean);
 		await runWhisperCommand({
 			chatJid,
 			text: command.query,
 			quoted: quotedFrom(message.message),
-			senderName: message.pushName?.trim() || senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean)[0] || 'حد',
-			senderIds: senderJids(message).map((jid) => numberFromJid(jid)).filter(Boolean),
+			senderName: await senderNameFor({ message, senderIds, chatJid }),
+			senderIds,
 		});
 		return;
 	}
