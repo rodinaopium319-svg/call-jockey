@@ -16,6 +16,7 @@ import { imageToSticker, videoSound, videoToSticker } from './stickers.js';
 import { menuTop, sectionButtons, sectionFromReply, sectionRows, sectionText } from './menu.js';
 import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
 import { stickerProbe } from './stickerProbe.js';
+import { runHeavy } from './heavy.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
@@ -334,6 +335,7 @@ async function sendShaped({ chatJid, message, video, body, footer, rows, buttons
 
 /** The menu: his clip, his name, and the sections as buttons, in one message. */
 async function runMenuCommand({ chatJid, message, senderIds }) {
+	const startedAt = Date.now();
 	rememberMenu(menuKey(chatJid, senderIds));
 	const sent = await sendShaped({
 		chatJid,
@@ -345,6 +347,7 @@ async function runMenuCommand({ chatJid, message, senderIds }) {
 		buttons: menuButtons(),
 		plain: menuTop(),
 	});
+	log.info(`[menu] the menu took ${Date.now() - startedAt} ms to go out`);
 	if (!sent) await replyIn(chatJid, message, 'مقدرتش أبعت المنيو دلوقتي، جرب تاني.');
 }
 
@@ -506,7 +509,10 @@ async function maybeSendSticker({ message, chatJid }) {
 		log.info(`[sticker] ignoring a ${Math.round(size / 1024 / 1024)} MB file, too big to convert here`);
 		return false;
 	}
-	return stickerFrom({ chatJid, source: message, kind: found.kind, replyTo: message });
+	// The conversion waits in the heavy line, so the heart and the next command do not wait for it.
+	void runHeavy('sticker', () => stickerFrom({ chatJid, source: message, kind: found.kind, replyTo: message }), { timeoutMs: 60_000 })
+		.catch((error) => log.warn(`[sticker] failed: ${error?.message ?? error}`));
+	return true;
 }
 
 /**
@@ -978,7 +984,9 @@ async function handleMessage(message) {
 		if (link && !message.key.fromMe && (await isAllowed(message))) {
 			log.info(`[tiktok] link from ${sender} in ${inGroup ? chatJid : 'direct'}`);
 			void reactReceived(chatJid, message);
-			if (await sendTiktok({ chatJid, message, url: link })) return;
+			void runHeavy('tiktok', () => sendTiktok({ chatJid, message, url: link }), { timeoutMs: 120_000 })
+				.catch((error) => log.warn(`[tiktok] failed: ${error?.message ?? error}`));
+			return;
 		}
 	}
 	// The menu answers to the word wherever it appears, whatever characters the keyboard produced.
@@ -1052,11 +1060,13 @@ async function handleMessage(message) {
 			await replyIn(chatJid, message, 'ابعت لينك تيك توك مع الأمر.');
 			return;
 		}
-		await sendTiktok({ chatJid, message, url });
+		void runHeavy('tiktok', () => sendTiktok({ chatJid, message, url }), { timeoutMs: 120_000 })
+			.catch((error) => log.warn(`[tiktok] failed: ${error?.message ?? error}`));
 		return;
 	}
 	if (command.name === 'sticker') {
-		await runStickerCommand({ chatJid, message });
+		void runHeavy('sticker', () => runStickerCommand({ chatJid, message }), { timeoutMs: 90_000 })
+			.catch((error) => log.warn(`[sticker] failed: ${error?.message ?? error}`));
 		return;
 	}
 	if (command.name === 'menu') {
@@ -1064,7 +1074,8 @@ async function handleMessage(message) {
 		return;
 	}
 	if (command.name === 'send') {
-		await runSendCommand({ chatJid, query: command.query });
+		void runHeavy('yt', () => runSendCommand({ chatJid, query: command.query }), { timeoutMs: 150_000 })
+			.catch((error) => log.warn(`[send] failed: ${error?.message ?? error}`));
 		return;
 	}
 	if (command.name === 'whisper') {
@@ -1234,14 +1245,22 @@ async function runSendCommand({ chatJid, query }) {
 	}
 
 	log.info(`[send] downloading "${query}" for ${chatJid}`);
+	// He hears something at once: the search and the download take seconds, and silence reads as stuck.
+	await say(`بجيبها... «${query}»`);
+	const slow = setTimeout(() => {
+		void say('لسه بجيبها، استحمل شوية...');
+	}, 60_000);
+	slow.unref?.();
 	let file;
 	try {
 		file = await downloadAudio(query);
 	} catch (error) {
+		clearTimeout(slow);
 		log.warn(`[send] could not get "${query}": ${error?.message ?? error}`);
 		await say(`مش لاقي "${query}". ${error?.message ?? ''}`.trim());
 		return;
 	}
+	clearTimeout(slow);
 
 	try {
 		if (file.size > MAX_AUDIO_BYTES) {
