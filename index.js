@@ -277,9 +277,26 @@ async function start() {
 			if (!session.calls) {
 				session.calls = createCallManager(sock);
 				session.calls.on('error', (error) => log.error('[call] manager error:', error?.message ?? error));
-				session.calls.on('incoming', (offer) => {
-					log.info(`[call] incoming call from ${offer.from}${offer.isGroup ? ' (group)' : ''}, declining`);
-					offer.reject().catch((error) => log.warn('[call] could not decline:', error?.message ?? error));
+				session.calls.on('incoming', async (offer) => {
+					const jids = [offer.caller, offer.from].filter(Boolean);
+					const owner = jids.some((jid) => isOwnerId(jid, ownerLid));
+					const promoted = jids.some((jid) => perms.hasAnywhere(numberFromJid(jid)));
+					const who = owner ? ' (owner)' : promoted ? ' (promoted)' : '';
+					log.info(`[call] incoming call from ${offer.from}${offer.isGroup ? ' (group)' : ''}${who}`);
+					if (offer.isGroup || (!owner && !promoted)) {
+						log.info('[call] declining: only the owner and the people he promoted get answered');
+						offer.reject().catch((error) => log.warn('[call] could not decline:', error?.message ?? error));
+						return;
+					}
+					try {
+						const call = await offer.accept();
+						session.dj.adopt(call);
+						const dm = config.ownerLids[0] ? `${config.ownerLids[0]}@lid` : jidFor(config.ownerNumber);
+						const sent = await session.sock.sendMessage(dm, { text: 'رديت على المكالمة. ابعت شغل <اسم الأغنية> وأنا هشغلها.' });
+						rememberSent(sent?.key?.id);
+					} catch (error) {
+						log.error('[call] could not answer:', error?.message ?? error);
+					}
 				});
 				session.dj = new DJ({
 					notify: (text) => sendChat(text),

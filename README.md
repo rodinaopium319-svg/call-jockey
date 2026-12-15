@@ -110,6 +110,12 @@ The grants live in `PERMS_FILE` (on the volume), so a restart or a redeploy keep
 
 If you want a group's own admins to be able to command the bot without promoting them one by one, set `ADMINS_CAN_COMMAND=true`.
 
+## When someone calls the bot
+
+The bot answers a direct call from the owner, or from anyone he promoted in any group. It says so in the owner's chat and then keeps taking commands: `شغل <song>` plays into the call that is already up instead of dialing a new one. It does not hang up when the track ends; `وقف` ends the call.
+
+Every other incoming call, and every group call invitation, is declined.
+
 ## Group calls
 
 The bot must be a **member of the group** to join a group call, and the audio goes into the group call, so:
@@ -119,6 +125,8 @@ The bot must be a **member of the group** to join a group call, and the audio go
 3. `سكب` / `وقف` work the same as in a direct chat. Only one call at a time: a command from another chat moves the bot there.
 
 If the bot is removed from the group while it is playing there, it hangs up and logs it. It does not need to be an admin, but it does have to stay in the group.
+
+**Known blocker:** WhatsApp refuses a group call started from a linked device on some accounts with `group offer rejected with error 427`. That is the server's answer, not a bug in this code; see [Baileys #3073](https://github.com/WhiskeySockets/Baileys/issues/3073) and [Wupp #307](https://github.com/hanzalaramz/Wupp/issues/307). Direct calls and call links are not affected. Until WhatsApp allows it for the account, use a direct call, or the owner starts the group call on his phone and the bot joins a call link.
 
 ## First test call
 

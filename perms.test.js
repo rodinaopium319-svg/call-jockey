@@ -59,6 +59,19 @@ test('revoking works and leaves the other group alone', async () => {
 	}
 });
 
+test('a promoted id counts for answering a direct call, in any group', async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'perms-'));
+	try {
+		const perms = new Permissions(path.join(dir, 'permissions.json'));
+		await perms.add(GROUP_A, ['111222333']);
+		assert.equal(perms.hasAnywhere('111222333'), true);
+		assert.equal(perms.hasAnywhere('999888777'), false);
+		assert.equal(perms.hasAnywhere(''), false);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
 test('the owner is recognised by number and by LID, and nobody else is', () => {
 	assert.equal(isOwnerId('201141706613@s.whatsapp.net'), true);
 	assert.equal(isOwnerId('9501222674466@lid'), true);

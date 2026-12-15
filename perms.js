@@ -95,6 +95,14 @@ export class Permissions {
 		return removed;
 	}
 
+	/** True when this id was promoted in any group at all. Used for answering a direct call. */
+	hasAnywhere(id) {
+		const clean = String(id ?? '').trim();
+		if (!clean) return false;
+		for (const ids of this.groups.values()) if (ids.has(clean)) return true;
+		return false;
+	}
+
 	/** Every group with at least one promoted id. */
 	groupCount() {
 		return this.groups.size;

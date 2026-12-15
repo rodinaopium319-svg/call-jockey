@@ -1,5 +1,6 @@
 import { AudioPlayerStatus, CallStatus, createAudioPlayer, createAudioResource, entersState } from 'baileys-voip';
 import { log } from './logger.js';
+import { callJid } from './config.js';
 import { trackLabel } from './queue.js';
 import { openYtAudio } from './yt.js';
 
@@ -30,6 +31,7 @@ export class DJ {
 		this.currentTrack = null;
 		this.connecting = null;
 		this.starting = false;
+		this.answered = false;
 		this.notify = notify;
 
 		this.player = createAudioPlayer();
@@ -47,7 +49,8 @@ export class DJ {
 	/** Adds tracks and makes sure a call is up and something is playing. Returns the queue length. */
 	async play(tracks, { target } = {}) {
 		const list = Array.isArray(tracks) ? tracks : [tracks];
-		if (target?.jid && target.jid !== this.targetJid) {
+		const liveAnswered = this.answered && this.call && this.call.status !== CallStatus.Ended;
+		if (target?.jid && target.jid !== this.targetJid && !liveAnswered) {
 			// A command from another chat takes the bot there: one call at a time.
 			if (this.call || this.queue.length > 0 || this.player.state.status !== AudioPlayerStatus.Idle) {
 				log.info(`[call] moving from ${this.targetJid} to ${target.jid}`);
@@ -92,11 +95,8 @@ export class DJ {
 		return this.connecting;
 	}
 
-	async placeCall() {
-		const group = this.targetKind === 'group';
-		log.info(`[call] ${group ? 'group call in' : 'calling'} ${this.targetJid}`);
-		const call = group ? await this.calls.placeGroupCall(this.targetJid) : await this.calls.place(this.targetJid);
-		this.call = call;
+	/** Watches one call: state changes, and who comes and goes in a group call. */
+	attach(call) {
 		call.on?.('participantJoin', (participant) => log.info(`[call] joined: ${participant?.jid ?? 'someone'}`));
 		call.on?.('participantLeave', (participant) => log.info(`[call] left: ${participant?.jid ?? 'someone'}`));
 		call.on('stateChange', (oldState, newState) => {
@@ -104,6 +104,35 @@ export class DJ {
 			log.info(`[call] ${oldState.status} -> ${newState.status}${why}`);
 			if (newState.status === CallStatus.Ended) this.onCallEnded(newState.endReason);
 		});
+	}
+
+	/**
+	 * Takes over a call that is already up because someone rang the bot and it answered.
+	 * Commands from the chat then play into that call instead of dialing a new one.
+	 */
+	adopt(call) {
+		if (this.call && this.call !== call && this.call.status !== CallStatus.Ended) {
+			log.info('[call] one call at a time: hanging up the other one');
+			void this.call.hangup().catch(() => {});
+		}
+		this.call = call;
+		this.targetKind = 'direct';
+		this.targetJid = callJid();
+		this.answered = true;
+		this.attach(call);
+		call.subscribe(this.player);
+		log.info('[call] answered: the other side is on the line');
+		if (this.player.state.status === AudioPlayerStatus.Idle && this.queue.length > 0) void this.advance();
+		return call;
+	}
+
+	async placeCall() {
+		const group = this.targetKind === 'group';
+		log.info(`[call] ${group ? 'group call in' : 'calling'} ${this.targetJid}`);
+		const call = group ? await this.calls.placeGroupCall(this.targetJid) : await this.calls.place(this.targetJid);
+		this.call = call;
+		this.answered = false;
+		this.attach(call);
 		const waitMs = group ? this.groupActiveTimeoutMs : this.activeTimeoutMs;
 		try {
 			await entersState(call, CallStatus.Active, waitMs);
@@ -125,7 +154,7 @@ export class DJ {
 		const track = this.queue.next();
 		if (!track) {
 			this.currentTrack = null;
-			if (this.autoHangup && this.call) {
+			if (this.autoHangup && this.call && !this.answered) {
 				log.info('[queue] empty, hanging up');
 				void this.stop();
 			}
@@ -188,6 +217,7 @@ export class DJ {
 	onCallEnded(reason) {
 		const local = reason?.by === 'local';
 		this.call = null;
+		this.answered = false;
 		this.currentTrack = null;
 		const dropped = this.queue.clear();
 		if (this.player.state.status !== AudioPlayerStatus.Idle) this.player.stop();
