@@ -519,7 +519,7 @@ async function maybeSendSticker({ message, chatJid }) {
 		return false;
 	}
 	// The conversion waits in the heavy line, so the heart and the next command do not wait for it.
-	void runHeavy('sticker', () => stickerFrom({ chatJid, source: message, kind: found.kind, replyTo: message }), { timeoutMs: 60_000 })
+	void runHeavy('sticker', () => stickerFrom({ chatJid, source: message, kind: found.kind, replyTo: message }), { timeoutMs: 90_000 })
 		.catch((error) => log.warn(`[sticker] failed: ${error?.message ?? error}`));
 	return true;
 }

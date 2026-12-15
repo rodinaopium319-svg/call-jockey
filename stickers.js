@@ -26,7 +26,7 @@ export function stickerFilter({ width, height, content } = {}) {
 	const ratio = box && box.height > 0 ? box.width / box.height : 1;
 	const pre = content ? `crop=${content.width}:${content.height}:${content.x}:${content.y},` : '';
 	const y = ratio < 1 ? '(ih-oh)*0.3' : '(ih-oh)/2';
-	return `${pre}scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase,crop=${STICKER_SIZE}:${STICKER_SIZE}:(iw-ow)/2:${y}`;
+	return `${pre}scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=increase:flags=lanczos,crop=${STICKER_SIZE}:${STICKER_SIZE}:(iw-ow)/2:${y}`;
 }
 
 /**
@@ -71,34 +71,33 @@ function detectContent(buffer) {
 }
 
 /** How long the clip runs, so a sticker is cut to a length that fits instead of always thirty. */
-function probeSeconds(buffer) {
-	return new Promise((resolve) => {
-		const dir = path.join(tmpdir(), `dur-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-		const input = `${dir}.in`;
-		const child = spawn(ffprobePath(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', input]);
-		let out = '';
-		let done = false;
-		const finish = (value) => {
-			if (done) return;
-			done = true;
-			clearTimeout(timer);
-			unlink(input).catch(() => {});
-			resolve(value);
-		};
-		const timer = setTimeout(() => {
-			child.kill('SIGKILL');
-			finish(10);
-		}, 15_000);
-		child.stdout.on('data', (chunk) => {
-			out += chunk.toString();
+async function probeSeconds(buffer) {
+	const dir = path.join(tmpdir(), `dur-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+	// A real extension, and the file is on disk before ffprobe starts: asking early is what made the
+	// length read as ten seconds and cut every sticker short.
+	const input = `${dir}.mp4`;
+	try {
+		await writeFile(input, buffer);
+	} catch {
+		return 30;
+	}
+	try {
+		const seconds = await new Promise((resolve) => {
+			const child = spawn(ffprobePath(), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', input]);
+			let out = '';
+			child.stdout.on('data', (chunk) => {
+				out += chunk.toString();
+			});
+			child.once('error', () => resolve(30));
+			child.once('close', () => {
+				const value = Number.parseFloat(out.trim());
+				resolve(Number.isFinite(value) && value > 0 ? value : 30);
+			});
 		});
-		child.once('error', () => finish(10));
-		child.once('close', () => {
-			const seconds = Number.parseFloat(out.trim());
-			finish(Number.isFinite(seconds) && seconds > 0 ? seconds : 10);
-		});
-		writeFile(input, buffer).catch(() => finish(10));
-	});
+		return seconds;
+	} finally {
+		unlink(input).catch(() => {});
+	}
 }
 
 /** The picture's own size, so the square it is made into suits its shape. */
@@ -190,16 +189,23 @@ export async function imageToSticker(buffer) {
 /**
  * The rungs an animated sticker walks down until it fits.
  *
- * A sticker is watched for a few seconds, so ten is the target and thirty is not worth the wait:
- * the old ladder spent its time on a thirty-second encode that a busy clip never fitted, then ran
- * out of rungs and produced nothing at all.
+ * The full clip (up to thirty seconds) is the goal; frame rate and quality come down to get there.
+ * Shorter lengths are the last resort, below the full-length rungs, so a sticker is never cut short
+ * while there is still quality left to give.
  */
 function videoLadder(seconds) {
-	const cap = Math.max(2, Math.min(10, Math.round(seconds)));
+	// Quality is given up in a set order: frame rate first, then the webp quality, and only then the
+	// length. He saw a soft sticker when the quality dropped first, so it no longer does.
+	const full = Math.max(2, Math.min(30, Math.round(seconds)));
 	return [
-		{ fps: 12, seconds: cap, quality: 45 },
-		{ fps: 10, seconds: Math.min(cap, 6), quality: 25 },
-		{ fps: 8, seconds: Math.min(cap, 4), quality: 12 },
+		{ fps: 15, seconds: full, quality: 75 },
+		{ fps: 12, seconds: full, quality: 75 },
+		{ fps: 10, seconds: full, quality: 75 },
+		{ fps: 8, seconds: full, quality: 75 },
+		{ fps: 8, seconds: full, quality: 60 },
+		{ fps: 8, seconds: full, quality: 50 },
+		{ fps: 10, seconds: Math.min(full, 15), quality: 50 },
+		{ fps: 10, seconds: Math.min(full, 8), quality: 50 },
 	];
 }
 
