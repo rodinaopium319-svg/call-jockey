@@ -156,7 +156,9 @@ Baileys sets `isAnimated` on the sticker message itself by reading the WebP head
 
 ### Stickers with sound
 
-The proto can carry it: `proto.Message.StickerMessage` has an `audioMessage` field next to `isAnimated`, `isLottie` and `isAvatar`. Baileys' own sender cannot build it: `sock.sendMessage(jid, { sticker })` uploads the WebP and fills in only the sticker's own media fields, with no path for a second upload, so a sound sticker cannot be sent through the normal call. Doing it by hand would mean uploading the WebP and the audio separately, filling in `stickerMessage.audioMessage` by hand, and sending it with `relayMessage` - and there is no evidence anywhere that WhatsApp's servers accept that shape from a linked device. So: not supported today, and not faked.
+Supported, by the Baileys build in this repo. `sock.sendMessage(jid, { sticker, sound })` sends a sticker that carries audio: Baileys reads the sound, checks WhatsApp's own limits (1 MB, 30 seconds, and only Ogg Opus or MP4/M4A, which it detects from the bytes), uploads it next to the WebP, sets `stickerMessage.audioMessage`, and wraps the whole message as `audioStickerMessage` (`lib/Utils/sticker-sound.js`, `lib/Utils/messages.js` around line 583). That wrapper is the shape WhatsApp Web itself uses, so clients that do not know sound stickers skip the message instead of breaking. Sound is refused for channels, statuses and bot chats.
+
+The bot uses it the obvious way: a video sent to it becomes an animated sticker carrying that video's own audio, converted to Ogg Opus at 32 kbps mono and cut at 30 seconds. A video with no audio track stays a silent sticker, and so does anything whose sound comes out over 1 MB.
 
 ## Group admin tools
 

@@ -12,7 +12,7 @@ import { DJ } from './dj.js';
 import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { GroupSettings } from './groupSettings.js';
-import { imageToSticker, videoToSticker } from './stickers.js';
+import { imageToSticker, videoSound, videoToSticker } from './stickers.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
@@ -294,9 +294,13 @@ async function maybeSendSticker({ message, chatJid }) {
 			log.warn('[sticker] could not make a sticker from that file');
 			return false;
 		}
-		const sent = await session.sock.sendMessage(chatJid, { sticker }, { quoted: message });
+		// A moving sticker carries the video's own sound when it has one, which is what WhatsApp
+		// shows with the speaker icon on a sound sticker.
+		const sound = image ? null : await videoSound(media);
+		const content = sound ? { sticker, sound } : { sticker };
+		const sent = await session.sock.sendMessage(chatJid, content, { quoted: message });
 		rememberSent(sent?.key?.id);
-		log.info(`[sticker] sent a ${image ? 'still' : 'moving'} sticker (${Math.round(sticker.length / 1024)} KB) to ${chatJid}`);
+		log.info(`[sticker] sent a ${image ? 'still' : 'moving'} sticker (${Math.round(sticker.length / 1024)} KB${sound ? `, sound ${Math.round(sound.length / 1024)} KB` : ', silent'}) to ${chatJid}`);
 	} catch (error) {
 		log.warn(`[sticker] failed: ${error?.message ?? error}`);
 	}

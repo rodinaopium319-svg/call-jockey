@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const { imageToSticker, videoToSticker } = await import('./stickers.js');
+const { imageToSticker, videoSound, videoToSticker } = await import('./stickers.js');
 
 /** FFmpeg is in the image but not on every machine that runs the tests. */
 const hasFfmpeg = spawnSync(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-version']).status === 0;
@@ -73,4 +73,35 @@ test('a video becomes a square animated sticker', { skip: !hasFfmpeg && 'ffmpeg 
 test('empty media is refused instead of producing a broken sticker', async () => {
 	assert.equal(await imageToSticker(Buffer.alloc(0)), null);
 	assert.equal(await videoToSticker(Buffer.alloc(0)), null);
+});
+
+test('a video with sound gives a sound sticker its audio, as Ogg Opus', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'sticker-test-'));
+	try {
+		const mp4 = path.join(dir, 'in.mp4');
+		spawnSync(process.env.FFMPEG_PATH ?? 'ffmpeg', [
+			'-hide_banner', '-loglevel', 'error', '-y',
+			'-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+			'-f', 'lavfi', '-i', 'testsrc=size=200x200:rate=10:duration=2',
+			'-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', mp4,
+		]);
+		const sound = await videoSound(await readFile(mp4));
+		assert.ok(sound && sound.length > 0);
+		// Ogg, and the Opus header inside it: the only two shapes WhatsApp plays on a sticker.
+		assert.equal(sound.toString('latin1', 0, 4), 'OggS');
+		assert.ok(sound.subarray(0, 512).includes('OpusHead'));
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test('a silent video gives no sound instead of a broken one', { skip: !hasFfmpeg && 'ffmpeg not installed' }, async () => {
+	const dir = await mkdtemp(path.join(tmpdir(), 'sticker-test-'));
+	try {
+		const mp4 = path.join(dir, 'silent.mp4');
+		spawnSync(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=200x200:rate=10:duration=1', '-pix_fmt', 'yuv420p', mp4]);
+		assert.equal(await videoSound(await readFile(mp4)), null);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 });
