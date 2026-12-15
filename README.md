@@ -88,6 +88,7 @@ Send these from the owner's number, or from the bot's own chat with itself.
 | `شغل مرجان مصطفى الجن` / `!play omri` | Play the matching files; if nothing matches, search YouTube and then SoundCloud and stream the first hit. |
 | `!yt <link>` | Stream a YouTube link directly. |
 | `لينك` / `!link` | Start a call, post the WhatsApp call link in the chat, join it, and wait for a song. Everyone who taps the link joins the same call. |
+| `اهمس <text>` | Reply to someone's message in a group and send this: the text goes to that one person only, as a group message nobody else can read. The text can also sit on the next line. |
 | `علي الصوت` / `علي 150` | Turn the bot's audio up one step (20 points), or to a given percentage. |
 | `وطي الصوت` / `وطي 60` | Turn it down one step, or to a given percentage. |
 | `صوت 150` | Set the volume, 0 to 200 percent. `صوت` alone reports the current level. |
@@ -124,6 +125,12 @@ The bot answers a direct call from the owner, or from anyone he promoted in any 
 A group call invitation (someone starts a group call in a group the bot is in) is answered the same way when the person who started it is the owner or promoted in that group, and the bot then streams into that group call. Every other incoming call is declined.
 
 There is no API in `baileys-voip` for WhatsApp's newer joinable "voice chat" room: the package can ring a group (`placeGroupCall`), answer an invitation into a group call, and create or join a call link, but it cannot create or enter a voice-chat room that does not ring.
+
+## Whispers
+
+In a group, reply to someone's message and type `اهمس <text>` (or put the text on the next line). The bot sends it through `relayMessage` with `groupDirectReceivers: [that person]`, which is WhatsApp Web's own shape for a group direct send: the stanza is addressed to the group, only that participant's devices are encrypted for, and an empty `<enc type="skmsg">` stands in for the group sender key. Nobody else is named, so nobody else receives anything to decrypt. It appears in the group for the person whispered to, and for the owner.
+
+Only the owner and the people he promoted in that group can whisper. If the person has left the group, cannot be encrypted for, or WhatsApp rejects the send, the owner gets one short Arabic line privately and nothing is posted to the group.
 
 ## Group calls
 
@@ -193,10 +200,13 @@ dj.js           one call, one audio player, the queue
 commands.js     command parsing and replies
 queue.js        the queue, the media folder, Arabic-aware name matching
 yt.js           yt-dlp: links, searches, and the plain-words failure reasons
+audio.js        the FFmpeg chain: loudness normalisation, limiting, PCM out
+whisper.js      group whispers: the quoting proto and the failure wording
 config.js       environment variables
 logger.js       timestamped log lines
 queue.test.js   tests for the queue, the command parser and the Arabic replies
 yt.test.js      tests for link checks and the failure wording
 perms.test.js   tests for promotions, persistence and the owner-only commands
 volume.test.js  tests for the volume commands and their limits
+whisper.test.js tests for whisper parsing, quoting and failure wording
 ```

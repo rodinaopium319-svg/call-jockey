@@ -41,6 +41,7 @@ const SPOKEN = new Map([
 	['وطى', 'quieter'],
 	['صوت', 'volume'],
 	['كتم', 'mute'],
+	['اهمس', 'whisper'],
 	['link', 'link'],
 	['مساعده', 'help'],
 	['help', 'help'],
@@ -56,6 +57,11 @@ export function parseSpokenCommand(text) {
 	if (pair) return { name: pair, args: parts.slice(2), query: parts.slice(2).join(' ') };
 	const name = SPOKEN.get(first);
 	if (!name) return null;
+	if (name === 'whisper') {
+		// The whisper keeps the line breaks he typed, so text on the next line works too.
+		const rest = trimmed.slice(parts[0].length).replace(/^[\s:]+/, '').trim();
+		return { name, args: parts.slice(1), query: rest };
+	}
 	return { name, args: parts.slice(1), query: parts.slice(1).join(' ') };
 }
 
@@ -67,6 +73,7 @@ export function helpText() {
 		'حالة        - بيشتغل إيه وفي الطابور كام',
 		'!yt <لينك>  - يشغل لينك يوتيوب على طول',
 		'لينك        - يعمل مكالمة وبيبعت اللينك عشان تدخلوا',
+		'اهمس <نص>   - رد على رسالة حد وابعتله همسة هو بس يشوفها',
 		'علي الصوت   - يعلي الصوت شوية (لحد 200%)',
 		'وطي الصوت   - يوطي الصوت شوية',
 		'صوت 150     - يحدد النسبة على طول (0 لـ 200)',

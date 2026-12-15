@@ -9,6 +9,7 @@ import { TrackQueue } from './queue.js';
 import { parseCommand, parseSpokenCommand, runCommand } from './commands.js';
 import { DJ } from './dj.js';
 import { Permissions } from './perms.js';
+import { buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, senderJids } from './access.js';
 
 /** Ids of the replies we sent, so our own text is never read back as a command. */
@@ -182,6 +183,10 @@ async function handleMessage(message) {
 		resolveIds,
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
 	};
+	if (command.name === 'whisper') {
+		await runWhisperCommand({ chatJid, text: command.query, quoted: quotedFrom(message.message) });
+		return;
+	}
 	if (command.name === 'link') {
 		await runLinkCommand({ chatJid, command });
 		return;
@@ -305,6 +310,59 @@ async function runLinkCommand({ chatJid, command }) {
 
 	session.dj?.adopt(call, { kind: 'group', jid: chatJid });
 	await sock.sendMessage(chatJid, { text: 'دخلت المكالمة. ابعت شغل <اسم الأغنية> وأنا هشغلها.' }).catch(() => {});
+}
+
+/** Sends a private line to the owner, away from the group. */
+async function sendDm(text) {
+	if (!session?.sock || !text) return;
+	const jid = config.ownerLids[0] ? `${config.ownerLids[0]}@lid` : config.ownerNumber ? jidFor(config.ownerNumber) : null;
+	if (!jid) return;
+	try {
+		const sent = await session.sock.sendMessage(jid, { text });
+		rememberSent(sent?.key?.id);
+	} catch (error) {
+		log.warn(`[chat] could not send a private line: ${error?.message ?? error}`);
+	}
+}
+
+/**
+ * Delivers a whisper: a group message only the replied-to person can read.
+ *
+ * The text goes out through relayMessage with `groupDirectReceivers`, so only that participant's
+ * devices are encrypted for. Nobody else in the group is named in the stanza, so nobody else gets
+ * anything to decrypt. Failures go back to the owner privately, never to the group.
+ */
+async function runWhisperCommand({ chatJid, text, quoted }) {
+	const sock = session?.sock;
+	if (!sock?.relayMessage) return;
+	if (!String(chatJid ?? '').endsWith('@g.us')) {
+		log.info('[whisper] not a group, telling the owner');
+		await sendDm('الهمس في الجروبات بس.');
+		return;
+	}
+	if (!text) {
+		await sendDm('اكتب النص بعد الكلمة: اهمس <النص>، أو في السطر اللي بعده.');
+		return;
+	}
+	if (!quoted) {
+		await sendDm('اعمل رد على رسالة الشخص اللي عايز تهمسله، وبعدين اكتب اهمس <النص>.');
+		return;
+	}
+
+	const messageId = whisperMessageId(sock.user?.id);
+	const preview = text.length > 40 ? `${text.slice(0, 40)}...` : text;
+	log.info(`[whisper] sending "${preview}" to ${quoted.participant} in ${chatJid}`);
+	try {
+		await sock.relayMessage(chatJid, buildWhisperProto(text, quoted), {
+			messageId,
+			groupDirectReceivers: [quoted.participant],
+		});
+		rememberSent(messageId);
+		log.info(`[whisper] delivered ${messageId} to ${quoted.participant} only`);
+	} catch (error) {
+		log.warn(`[whisper] failed to ${quoted.participant} in ${chatJid}: ${error?.message ?? error}`);
+		await sendDm(`مقدرتش أهمس: ${whisperFailureReason(error)}`);
+	}
 }
 
 /** Sends a message to the chat that last asked for something. Used for failures nobody is waiting on. */
