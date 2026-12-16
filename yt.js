@@ -266,6 +266,7 @@ const BASE_ARGS = [
  */
 export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'YouTube' } = {}) {
 	const titleFile = path.join(tmpdir(), `yt-title-${randomUUID()}.txt`);
+	const formatFile = path.join(tmpdir(), `yt-format-${randomUUID()}.txt`);
 	const request = typeof target === 'string' ? target : String(target?.search ?? '');
 	const args = [
 		...cookieArgs(),
@@ -273,6 +274,10 @@ export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'Yo
 		'--print-to-file',
 		'%(title)s',
 		titleFile,
+		// The real quality of what YouTube handed us: without it, "it sounds muffled" has no number.
+		'--print-to-file',
+		'%(format_id)s / %(acodec)s / %(abr)s kbps / %(asr)s Hz / %(audio_channels)s ch',
+		formatFile,
 		'--output',
 		'-',
 		request,
@@ -291,6 +296,17 @@ export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'Yo
 		const stream = child.stdout;
 		let stderr = '';
 		let settled = false;
+
+		const readFormat = async () => {
+			try {
+				const text = await readFile(formatFile, 'utf8');
+				return text.split('\n').map((line) => line.trim()).filter(Boolean)[0] ?? '';
+			} catch {
+				return '';
+			} finally {
+				unlink(formatFile).catch(() => {});
+			}
+		};
 
 		const readTitle = async () => {
 			try {
@@ -314,6 +330,7 @@ export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'Yo
 			log.warn(`[yt] no audio after ${timeoutMs} ms from ${request}; killing yt-dlp${stderr ? `: ${lastLine(stderr)}` : ''}`);
 			child.kill('SIGKILL');
 			unlink(titleFile).catch(() => {});
+			unlink(formatFile).catch(() => {});
 			finish(reject, new StreamError(`${source} sent no audio within ${Math.round(timeoutMs / 1000)} seconds.`));
 		}, timeoutMs);
 
@@ -324,6 +341,7 @@ export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'Yo
 		child.once('error', (error) => {
 			log.error('[yt] yt-dlp could not start:', error?.message ?? error);
 			unlink(titleFile).catch(() => {});
+			unlink(formatFile).catch(() => {});
 			finish(reject, new StreamError('The bot cannot run yt-dlp on this server.'));
 		});
 
@@ -332,6 +350,7 @@ export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'Yo
 			if (!settled) {
 				if (line) log.warn(`[yt] yt-dlp failed (${code ?? signal}) for ${request}: ${line}`);
 				unlink(titleFile).catch(() => {});
+				unlink(formatFile).catch(() => {});
 				let reason = plainReason(stderr) ?? plainReason(line);
 				if (!reason) reason = line ? `it said: ${line}` : 'Nothing matched that search.';
 				finish(reject, new StreamError(reason));
@@ -350,6 +369,9 @@ export function openYtAudio(target, { timeoutMs = START_TIMEOUT_MS, source = 'Yo
 			stream.pause();
 			stream.unshift(chunk);
 			log.info(`[yt] audio is flowing from ${source} (pid ${child.pid})`);
+			void readFormat().then((format) => {
+				if (format) log.info(`[yt] source format: ${format}`);
+			});
 			void readTitle().then((title) => {
 				if (title) log.info(`[yt] found "${title}" on ${source}`);
 				finish(resolve, { stream, title: title || request, source });
@@ -410,10 +432,10 @@ function downloadOnce(target, base, timeoutMs) {
 			'--extract-audio',
 			'--audio-format',
 			'mp3',
+			// 64K mono was a hard quality ceiling on the file he gets in chat; 192K stereo is
+			// still well inside WhatsApp's 16 MB limit for a normal song.
 			'--audio-quality',
-			'64K',
-			'--postprocessor-args',
-			'-ac 1',
+			'192K',
 			'--output',
 			base,
 			target,

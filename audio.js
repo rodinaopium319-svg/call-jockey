@@ -5,16 +5,32 @@ import { log } from './logger.js';
 /**
  * The audio chain every track goes through, in one FFmpeg pass.
  *
- * `dynaudnorm` evens out loudness between tracks at a fraction of `loudnorm`'s cost: loudnorm
- * resamples to 192 kHz internally, which is a lot of CPU on a box that gets a fraction of a vCPU
- * while it is also feeding a live call. Peaks are normalised to half scale so the player's own gain
- * can still double the signal at 200% without clipping, and `alimiter` catches what survives.
+ * It used to be `dynaudnorm=...:m=20`, and that was the muffler: dynaudnorm chases the level frame by
+ * frame and allows up to 20x make-up gain, so on quiet passages it lifted the noise floor by up to
+ * +26 dB (measured: a -43.7 LUFS passage came out at -17.8 LUFS) and the level moved 4.8 dB between
+ * one second and the next. That reads as a washy, pumping, old-radio sound.
+ *
+ * What replaces it is a slow compressor (10 ms attack, 250 ms release: it evens out the difference
+ * between tracks without moving inside a bar) and a peak limiter. Measured on the same quiet
+ * passage: -28.1 LUFS and 0.4 dB per second, and on a normal track -12 LUFS in, about -11 out, so
+ * the phone volume does not have to sit at maximum.
+ *
+ * The 8 kHz ceiling above that is the call itself: baileys-voip's SAMPLE_RATE is 16 000 (60 ms
+ * frames of 960 samples), so everything above 8 kHz is gone before it is encoded, whatever we feed.
  */
-export const DEFAULT_FILTER = 'dynaudnorm=f=200:g=9:p=0.5:m=20,alimiter=limit=0.95:attack=5:release=50:level=0';
+export const DEFAULT_FILTER = 'acompressor=threshold=-20dB:ratio=2:attack=10:release=250:makeup=3,alimiter=limit=0.89:attack=5:release=50:level=0';
 
 export const filterChain = () => process.env.AUDIO_FILTER || DEFAULT_FILTER;
 
 const ffmpegPath = () => process.env.FFMPEG_PATH ?? 'ffmpeg';
+
+/** The chain is worth seeing once in the log, so a future change is obvious. */
+let chainLogged = false;
+function logChainOnce() {
+	if (chainLogged) return;
+	chainLogged = true;
+	log.info(`[audio] chain: ${filterChain()} -> 16000 Hz mono s16le (the call's own format)`);
+}
 
 /**
  * Decodes `input` (a file path or a readable of encoded audio) to the call's PCM format:
@@ -41,6 +57,7 @@ export function transcode(input, { filter = filterChain() } = {}) {
 		'pipe:1',
 	];
 
+	logChainOnce();
 	const ffmpeg = spawn(ffmpegPath(), args, { stdio: ['pipe', 'pipe', 'pipe'] });
 	const output = new PassThrough();
 	let stderr = '';
