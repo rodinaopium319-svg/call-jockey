@@ -178,7 +178,14 @@ export function searchQueries(query) {
 	if (!clean) return [];
 	const words = clean.split(' ');
 	const stop = new Set(['علي', 'على', 'عليه', 'من', 'في', 'عشان', 'بتاع', 'بتاعة', 'الجديد', 'جدا', 'اوي', 'قوي', 'يا']);
+	// A one-letter word is almost always a prefix he typed apart: «ابصل ل روحي» is «ابصل لروحي».
+	const merged = words.reduce((list, word) => {
+		if (word.length === 1 && list.length > 0) list[list.length - 1] += word;
+		else list.push(word);
+		return list;
+	}, []);
 	const queries = [clean];
+	if (merged.join(' ') !== clean) queries.push(merged.join(' '));
 	if (words.length > 4) queries.push(words.slice(0, 4).join(' '));
 	if (words.length > 3) queries.push(words.slice(0, 3).join(' '));
 	const keywords = words.filter((word) => word.length > 2 && !stop.has(word));
@@ -217,6 +224,22 @@ async function findBest(source, query, { limit = 5 } = {}) {
 		for (const row of ranked.slice(0, 2)) log.info(`[yt] ${source.label} "${attempt}" -> ${row.score} "${row.title}"`);
 		if (!best || ranked[0].score > best.score) best = { ...ranked[0], searchedAs: attempt };
 		if (best && best.score >= 0.8) break;
+	}
+	// Nothing looked like the request: the words are probably the lyrics, not the title, so ask for
+	// it as a song once before giving up.
+	if (!best || best.score < 0.25) {
+		for (const attempt of [`اغنية ${query}`, `${query} كلمات`]) {
+			let rows = [];
+			try {
+				rows = await searchOnce(source, attempt, limit);
+			} catch (error) {
+				continue;
+			}
+			if (rows.length === 0) continue;
+			const ranked = rows.map((row) => ({ ...row, score: scoreTitle(query, row.title) })).sort((a, b) => b.score - a.score);
+			log.info(`[yt] ${source.label} "${attempt}" -> ${ranked[0].score} "${ranked[0].title}"`);
+			if (!best || ranked[0].score > best.score) best = { ...ranked[0], searchedAs: attempt };
+		}
 	}
 	if (!best && !anyRows) log.info(`[yt] ${source.label} returned no result at all for "${query}"`);
 	return best;
