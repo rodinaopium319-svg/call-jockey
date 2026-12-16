@@ -29,6 +29,16 @@ const SPOKEN_PAIRS = new Map([
 	['فتح روابط', 'linksOff'],
 	['شغل الروابط', 'linksOff'],
 	['فتح الروابط', 'linksOff'],
+	['شغل بلاي ليست', 'playPlaylist'],
+	['شغل بلايليست', 'playPlaylist'],
+	['شغل قايمه التشغيل', 'playPlaylist'],
+	['امسح بلاي ليست', 'deletePlaylist'],
+	['امسح بلايليست', 'deletePlaylist'],
+	['احذف بلاي ليست', 'deletePlaylist'],
+	['امسح قايمه التشغيل', 'deletePlaylist'],
+	['البلاي ليست', 'playlists'],
+	['البلايليست', 'playlists'],
+	['قايمه التشغيل', 'playlists'],
 	['شغل الينكات', 'linksOff'],
 	['فتح الينكات', 'linksOff'],
 	['شغل اللينكات', 'linksOff'],
@@ -79,10 +89,13 @@ const SPOKEN = new Map([
 	['صفي', 'sweep'],
 	['الغاء', 'cancel'],
 	['شغل', 'play'],
+	['ابعت', 'play'],
+	['دوس', 'play'],
 	['شغلي', 'play'],
 	['play', 'play'],
 	['سكب', 'skip'],
 	['تخطي', 'skip'],
+	['التالي', 'skip'],
 	['skip', 'skip'],
 	['وقف', 'stop'],
 	['اقفل', 'stop'],
@@ -161,6 +174,40 @@ function settingSwitch(words) {
 const PAIRS_N = new Map([...SPOKEN_PAIRS].map(([phrase, name]) => [normalizeArabic(phrase), name]));
 const SPOKEN_N = new Map([...SPOKEN].map(([phrase, name]) => [normalizeArabic(phrase), name]));
 
+/**
+ * A numbered list of songs: «1. ...» / «1- ...» / «1) ...» / «١. ...», and lines that start with a
+ * bare number. Two lines at least, or it is just a song title. Anything above the first numbered
+ * line is the name he gave the list.
+ */
+export function parseSongList(text) {
+	const lines = String(text ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+	if (lines.length < 2) return null;
+	const songs = [];
+	let name = '';
+	for (const line of lines) {
+		const numbered = line.match(/^[\u0660-\u0669\u06F0-\u06F90-9]{1,2}\s*[.)\-:\u066B]?\s*(.+)$/);
+		if (numbered && numbered[1].trim()) {
+			songs.push(numbered[1].trim());
+			continue;
+		}
+		if (songs.length === 0) {
+			name = name ? `${name} ${line}` : line;
+			continue;
+		}
+		// A line inside the list without a number is still a song.
+		songs.push(line);
+	}
+	if (songs.length < 2) return null;
+	return { songs, name };
+}
+
+/** The text after the first `count` words, with the line breaks he typed still in it. */
+function restAfter(text, count) {
+	let rest = String(text ?? '');
+	for (let index = 0; index < count; index += 1) rest = rest.replace(/^\s*!?\S+/, '');
+	return rest.replace(/^[\s:]+/, '').trim();
+}
+
 /** Reads a command written the way he writes it: "شغل مرجان مصطفى الجن" or "!play test". */
 export function parseSpokenCommand(text) {
 	const trimmed = String(text ?? '').trim();
@@ -172,10 +219,10 @@ export function parseSpokenCommand(text) {
 	for (const size of [3, 2]) {
 		if (words.length < size) continue;
 		const phrase = PAIRS_N.get(words.slice(0, size).join(' '));
-		if (phrase) return { name: phrase, args: parts.slice(size), query: parts.slice(size).join(' ') };
+		if (phrase) return { name: phrase, args: parts.slice(size), query: parts.slice(size).join(' '), raw: restAfter(trimmed, size) };
 	}
 	const setting = settingSwitch(words);
-	if (setting) return { name: setting, args: parts.slice(1), query: parts.slice(1).join(' ') };
+	if (setting) return { name: setting, args: parts.slice(1), query: parts.slice(1).join(' '), raw: restAfter(trimmed, 1) };
 	// Longest phrase first: «مسح المطرودين» and «تيك توك» are two words, and a one-word lookup
 	// never found them.
 	let name = null;
@@ -190,19 +237,33 @@ export function parseSpokenCommand(text) {
 		}
 	}
 	if (!name) return null;
-	if (used > 1) return { name, args: parts.slice(used), query: parts.slice(used).join(' ') };
+	const raw = restAfter(trimmed, used);
+	if (used > 1) return { name, args: parts.slice(used), query: parts.slice(used).join(' '), raw };
 	if (name === 'whisper') {
 		// The whisper keeps the line breaks he typed, so text on the next line works too.
-		const rest = trimmed.slice(parts[0].length).replace(/^[\s:]+/, '').trim();
-		return { name, args: parts.slice(1), query: rest };
+		return { name, args: parts.slice(1), query: raw, raw };
 	}
-	return { name, args: parts.slice(1), query: parts.slice(1).join(' ') };
+	const command = { name, args: parts.slice(1), query: parts.slice(1).join(' '), raw };
+	if (name === 'play' || name === 'send') {
+		// A numbered list plays and saves as a playlist; a single line stays one song.
+		const list = parseSongList(raw);
+		if (list) {
+			command.list = list.songs;
+			command.listName = list.name;
+			command.query = raw;
+		}
+	}
+	return command;
 }
 
 export function helpText() {
 	return [
 		'شغل <كلام>  - يدور على الأغنية ويشغلها في المكالمة',
-		'سكب         - يشيل اللي بيشتغل ويجيب اللي بعده',
+		'شغل وبعدها لستة مرقّمة - يشغّل الأغاني بالترتيب ويحفظها بلاي ليست',
+		'البلاي ليست   - البلاي ليستات المحفوظة',
+		'شغل بلاي ليست <الاسم> - يشغّل بلاي ليست محفوظة',
+		'امسح بلاي ليست <الاسم> - يمسح بلاي ليست',
+		'سكب / التالي - يشيل اللي بيشتغل ويجيب اللي بعده',
 		'وقف         - يفضي الطابور ويقفل المكالمة',
 		'حالة        - بيشتغل إيه وفي الطابور كام',
 		'!yt <لينك>  - يشغل لينك يوتيوب على طول',
@@ -230,6 +291,41 @@ export function helpText() {
 		'تنزيل جميع الادمن - يشيل الادمن من الجروب كله مرة واحدة',
 		'قائمة المشرفين - يبعتلك في الخاص لينك الجروب واسم ورقم كل ادمن',
 	].join('\n');
+}
+
+/**
+ * Plays a numbered list in the order he wrote it and saves it as a playlist.
+ *
+ * Each song is searched when its turn comes, so the first one starts without waiting for the other
+ * nine searches; a song that cannot be found is named and skipped, not a reason to stop.
+ */
+async function runListCommand({ command, dj, context, playlists }) {
+	const songs = command.list;
+	let entry = null;
+	if (playlists) {
+		try {
+			entry = await playlists.add(command.listName || playlists.nextName(), songs);
+		} catch (error) {
+			logPlaylistError(error);
+		}
+	}
+	const name = entry?.name ?? command.listName ?? '';
+	try {
+		await dj.playList(songs, { name, target: context?.target, ownerDirect: context?.ownerDirect });
+	} catch (error) {
+		return `مقدرتش أبدأ القائمة: ${arabicReason(error?.message)}`;
+	}
+	const lines = [`بشغّل ${songs.length} أغنية بالترتيب${name ? ` — بلاي ليست «${name}»` : ''}.`];
+	if (entry && !command.listName && context?.askListName) {
+		context.askListName(entry.name);
+		lines.push('اسم البلاي ليست إيه؟ اكتب الاسم في رسالة واحدة، ولو مش عايز سيبه بالاسم ده.');
+	}
+	return lines.join('\n');
+}
+
+function logPlaylistError(error) {
+	// A failed save must not stop the music: the list still plays.
+	import('./logger.js').then(({ log }) => log.warn(`[playlists] could not save the list: ${error?.message ?? error}`)).catch(() => {});
 }
 
 function fileList(names, limit = 20) {
@@ -269,9 +365,50 @@ export function arabicProblems(message) {
 }
 
 /** Runs one command and returns the reply text. */
-export async function runCommand({ command, dj, mediaDir, context = {} }) {
+export async function runCommand({ command, dj, mediaDir, playlists = null, context = {} }) {
 	switch (command.name) {
+		case 'playlists': {
+			if (!context?.isOwner) return 'الأمر ده لصاحب البوت بس.';
+			const saved = playlists?.lists ?? [];
+			if (saved.length === 0) return 'مفيش بلاي ليست محفوظة. ابعت «شغل» وبعدها لستة مرقّمة وأنا أحفظها.';
+			const lines = saved.map((entry, index) => `${index + 1}. ${entry.name} — ${entry.songs.length} أغنية`);
+			return `البلاي ليست (${saved.length}):\n${lines.join('\n')}`;
+		}
+		case 'playPlaylist': {
+			if (!context?.isOwner) return 'الأمر ده لصاحب البوت بس.';
+			const wanted = String(command.query ?? '').trim();
+			if (!wanted) return 'اكتب: شغل بلاي ليست <الاسم>';
+			const entry = playlists?.find(wanted);
+			if (!entry) {
+				const known = playlists?.names().slice(0, 10).join(' / ') ?? '';
+				return `مفيش بلاي ليست بالاسم ده.${known ? `\nالموجود: ${known}` : ''}`;
+			}
+			try {
+				await dj.playList(entry.songs, { name: entry.name, target: context?.target, ownerDirect: context?.ownerDirect });
+			} catch (error) {
+				return `مقدرتش أبدأ: ${arabicReason(error?.message)}`;
+			}
+			return `بشغّل بلاي ليست «${entry.name}» — ${entry.songs.length} أغنية.`;
+		}
+		case 'deletePlaylist': {
+			if (!context?.isOwner) return 'الأمر ده لصاحب البوت بس.';
+			const entry = playlists ? await playlists.remove(command.query) : null;
+			return entry ? `مسحت بلاي ليست «${entry.name}» (${entry.songs.length} أغنية).` : 'مفيش بلاي ليست بالاسم ده.';
+		}
 		case 'play': {
+			if (command.list?.length > 1) {
+				return runListCommand({ command, dj, context, playlists });
+			}
+			// «شغل <اسم بلاي ليست>» يشغّل البلاي ليست كلها، ولو مفيش اسم مطابق يبقى أغنية عادية.
+			const saved = playlists && command.query && !isYoutubeUrl(command.query) ? playlists.find(command.query) : null;
+			if (saved) {
+				try {
+					await dj.playList(saved.songs, { name: saved.name, target: context?.target, ownerDirect: context?.ownerDirect });
+				} catch (error) {
+					return `مقدرتش أبدأ: ${arabicReason(error?.message)}`;
+				}
+				return `بشغّل بلاي ليست «${saved.name}» — ${saved.songs.length} أغنية. (الاسم ده بلاي ليست محفوظة، مش أغنية)`;
+			}
 			const tracks = await matchTracks(mediaDir, command.query);
 			if (tracks.length > 0) {
 				try {

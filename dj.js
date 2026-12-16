@@ -4,7 +4,7 @@ import { logMemory } from './memory.js';
 import { log } from './logger.js';
 import { callJid, config } from './config.js';
 import { trackLabel } from './queue.js';
-import { openYtAudio } from './yt.js';
+import { openSearchAudio, openYtAudio } from './yt.js';
 
 function describeEnd(reason) {
 	if (!reason) return '';
@@ -37,6 +37,7 @@ export class DJ {
 		this.volume = 1;
 		this.currentResource = null;
 		this.idleTimer = null;
+		this.activeList = null;
 		this.notify = notify;
 
 		this.player = createAudioPlayer();
@@ -72,7 +73,7 @@ export class DJ {
 		}
 		const first = list[0];
 		// Open a link before dialing, so a dead link fails in the chat instead of in a live call.
-		if (first && typeof first === 'object' && !first.stream && this.player.state.status === AudioPlayerStatus.Idle && !this.currentTrack) {
+		if (first && typeof first === 'object' && !first.stream && !first.resolve && this.player.state.status === AudioPlayerStatus.Idle && !this.currentTrack) {
 			try {
 				first.stream = await openYtAudio(first.url);
 			} catch (error) {
@@ -112,6 +113,25 @@ export class DJ {
 		}
 		if (this.player.state.status === AudioPlayerStatus.Idle) void this.advance();
 		return this.queue.length;
+	}
+
+	/**
+	 * Queues a numbered list of song names in the order he wrote them.
+	 *
+	 * Each name is searched when its turn comes, and the next one is opened while the current song
+	 * plays, so the list runs back to back instead of stopping between tracks.
+	 */
+	async playList(songs, { name = '', target, ownerDirect = false } = {}) {
+		const total = songs.length;
+		const tracks = songs.map((text, index) => ({
+			label: text,
+			playlist: { index: index + 1, total, name },
+			resolve: () => openSearchAudio(text),
+		}));
+		this.activeList = { name, total, index: 0 };
+		const waiting = await this.play(tracks, { target, ownerDirect });
+		if (waiting === 0) this.activeList = null;
+		return waiting;
 	}
 
 	/** True when there is a call this instance is attached to right now. */
@@ -269,6 +289,12 @@ export class DJ {
 		const track = this.queue.next();
 		if (!track) {
 			this.currentTrack = null;
+			const finished = this.activeList;
+			if (finished) {
+				this.activeList = null;
+				log.info(`[list] finished ${finished.name || 'the list'} (${finished.total} song(s))`);
+				this.notify(`خلصت${finished.name ? ` «${finished.name}»` : ' القائمة'} — ${finished.total}/${finished.total}`);
+			}
 			this.scheduleIdleHangup();
 			return;
 		}
@@ -287,18 +313,61 @@ export class DJ {
 			resource.volume?.setVolume(this.volume);
 			this.player.play(resource);
 			log.info(`[queue] playing ${trackLabel(track)} (${this.queue.length} waiting)`);
+			if (track.playlist) {
+				const { index, total, name } = track.playlist;
+				if (this.activeList) this.activeList.index = index;
+				log.info(`[list] ${index}/${total} — ${trackLabel(track)}${name ? ` (${name})` : ''}`);
+				this.notify(`${index}/${total} — ${trackLabel(track)}`);
+			}
+			this.prefetchNext();
 		} catch (error) {
 			log.error(`[queue] cannot play ${trackLabel(track)}:`, error?.message ?? error);
 			this.currentTrack = null;
-			this.notify(`مقدرتش أشغّل ${trackLabel(track)}: ${error?.message ?? error}`);
+			if (track.playlist) {
+				// One song that cannot be found never stops the list: name it and carry on.
+				log.warn(`[list] skipped ${track.playlist.index}/${track.playlist.total}: ${track.label}`);
+				this.notify(`مش لاقي: ${track.label} — بكمل اللي بعده`);
+			} else {
+				this.notify(`مقدرتش أشغّل ${trackLabel(track)}: ${error?.message ?? error}`);
+			}
 		} finally {
 			this.starting = false;
 		}
 		if (this.currentTrack === null) setImmediate(() => void this.advance());
 	}
 
+	/**
+	 * Opens the next song in the list while this one plays. The search takes a few seconds, and
+	 * without this the list would go quiet between tracks.
+	 */
+	prefetchNext() {
+		const next = this.queue.toArray()[0];
+		if (!next || !next.resolve || next.stream || next.fetching) return;
+		next.fetching = true;
+		Promise.resolve()
+			.then(() => next.resolve())
+			.then((found) => {
+				next.stream = found.stream;
+				next.label = found.title || next.label;
+				next.channel = found.channel;
+			})
+			.catch((error) => {
+				next.fetchError = error;
+			})
+			.finally(() => {
+				next.fetching = false;
+			});
+	}
+
 	/** Turns a queued track into something the player can read. */
 	async resourceFor(track) {
+		if (typeof track !== 'string' && track.resolve && !track.stream) {
+			if (track.fetchError) throw track.fetchError;
+			const found = await track.resolve();
+			track.stream = found.stream;
+			track.label = found.title || track.label;
+			track.channel = found.channel;
+		}
 		const source = typeof track === 'string' ? track : (track.stream ?? await openYtAudio(track.url));
 		if (typeof track !== 'string') track.stream = null;
 		// Our own FFmpeg pass normalises the track and limits its peaks; the player only applies gain.
@@ -318,6 +387,8 @@ export class DJ {
 	/** Clears the queue, stops the player and hangs up. Returns how many files were dropped. */
 	async stop() {
 		this.cancelIdleHangup();
+		for (const track of this.queue.toArray()) track?.stream?.destroy?.();
+		this.activeList = null;
 		const dropped = this.queue.clear();
 		this.currentTrack = null;
 		this.currentResource = null;
@@ -341,6 +412,7 @@ export class DJ {
 		this.currentResource = null;
 		this.volume = 1;
 		this.currentTrack = null;
+		this.activeList = null;
 		const dropped = this.queue.clear();
 		if (this.player.state.status !== AudioPlayerStatus.Idle) this.player.stop();
 		if (!local) log.info(`[call] call over (${describeEnd(reason)}), cleared ${dropped} queued file(s)`);

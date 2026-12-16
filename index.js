@@ -12,6 +12,7 @@ import { helpText, parseCommand, parseSpokenCommand, runCommand } from './comman
 import { DJ } from './dj.js';
 import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
+import { Playlists } from './playlists.js';
 import { GroupSettings } from './groupSettings.js';
 import { imageToSticker, videoSound, videoToSticker, firstFrame } from './stickers.js';
 import { menuTop, menuRows, menuButtons, sectionBody, sectionButtons, sectionFromReply, sectionRows, sectionText, commandFromAction } from './menu.js';
@@ -130,6 +131,7 @@ const pendingWhisper = new PendingWhisper({
 
 /** Promotions, per group, kept on the volume. */
 const perms = new Permissions(config.permsFile);
+const playlists = new Playlists(process.env.PLAYLISTS_FILE || path.join(path.dirname(config.permsFile), 'playlists.json'));
 
 /** Switches he turns on per group, also kept on the volume. */
 const groupSettings = new GroupSettings(config.groupSettingsFile);
@@ -194,6 +196,8 @@ let sweepRun = null;
 
 /** The chat the last command came from, so a stream that fails mid-call can report there. */
 let lastChatJid = null;
+/** Waiting for him to name the playlist he just saved: { chatJid, name, at }. */
+let pendingListName = null;
 
 /** The jid the owner's own chat uses right now: the one form that is known to have his device. */
 let ownerCallPeer = null;
@@ -1369,6 +1373,21 @@ async function handleMessage(message) {
 			return;
 		}
 	}
+	// He was asked what to call the playlist he just saved: the next line he writes in that chat is
+	// the name. Anything that looks like a command means he moved on, and the default name stays.
+	if (pendingListName && pendingListName.chatJid === chatJid && String(text ?? '').trim()) {
+		const typed = String(text).trim();
+		const pending = pendingListName;
+		pendingListName = null;
+		const movedOn = parseSpokenCommand(typed) || parseCommand(typed, config.prefix);
+		const expired = Date.now() - pending.at > 10 * 60_000;
+		if (!movedOn && !expired && isOwnerChat(message) && typed.length <= 60 && !typed.includes('\n')) {
+			const entry = await playlists.rename(pending.name, typed);
+			log.info(`[playlists] named «${pending.name}» as «${typed}»`);
+			await replyIn(chatJid, message, entry ? `تم، البلاي ليست بقت «${entry.name}».` : 'مش لاقي البلاي ليست اللي بنسميه.');
+			return;
+		}
+	}
 	// The menu answers to the word wherever it appears, whatever characters the keyboard produced.
 	const command = parseSpokenCommand(text)
 		?? parseCommand(text, config.prefix)
@@ -1456,7 +1475,8 @@ async function handleMessage(message) {
 		return;
 	}
 	void reactReceived(chatJid, message);
-	log.info(`[cmd] ${command.name}${command.query ? ` ${command.query}` : ''} from ${sender || 'owner'} in ${inGroup ? chatJid : 'direct'}`);
+	const shownQuery = command.query ? ` ${String(command.query).replace(/\s+/g, ' ').slice(0, 90)}${command.list ? ` (list of ${command.list.length})` : ''}` : '';
+	log.info(`[cmd] ${command.name}${shownQuery} from ${sender || 'owner'} in ${inGroup ? chatJid : 'direct'}`);
 	const context = {
 		isOwner: message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid)),
 		groupJid: inGroup ? chatJid : null,
@@ -1536,6 +1556,12 @@ async function handleMessage(message) {
 		return;
 	}
 	if (command.name === 'send') {
+		if (command.list?.length > 1) {
+			// «يوت» ووراها لستة مرقّمة: كل سطر ملف صوت لوحده، بنفس الترتيب اللي كتبه.
+			void runHeavy('yt-list', () => runSendListCommand({ chatJid, songs: command.list }), { timeoutMs: 150_000 + command.list.length * 150_000 })
+				.catch((error) => log.warn(`[send] list failed: ${error?.message ?? error}`));
+			return;
+		}
 		void runHeavy('yt', () => runSendCommand({ chatJid, query: command.query }), { timeoutMs: 150_000 })
 			.catch((error) => log.warn(`[send] failed: ${error?.message ?? error}`));
 		return;
@@ -1566,7 +1592,19 @@ async function handleMessage(message) {
 			if (!joined) log.info('[call] no open group call and no link to go back to');
 		}
 	}
-	const reply = await runCommand({ command, dj: session.dj, mediaDir: config.mediaDir, prefix: config.prefix, context });
+	const reply = await runCommand({
+		command,
+		dj: session.dj,
+		mediaDir: config.mediaDir,
+		prefix: config.prefix,
+		playlists,
+		context: {
+			...context,
+			askListName: (name) => {
+				pendingListName = { chatJid, name, at: Date.now() };
+			},
+		},
+	});
 	if (!config.replyInChat || !reply) return;
 	const sent = await session.sock.sendMessage(message.key.remoteJid, { text: reply }, { quoted: message });
 	rememberSent(sent?.key?.id);
@@ -1826,6 +1864,53 @@ async function runSendCommand({ chatJid, query }) {
 		await unlink(file.path).catch(() => {});
 		log.info(`[send] temp file removed: ${file.path}`);
 	}
+}
+
+/**
+ * «يوت» and then a numbered list: every title is downloaded and sent as its own audio file, in the
+ * order he wrote them. One title that cannot be found is named and skipped, never a reason to stop.
+ */
+async function runSendListCommand({ chatJid, songs }) {
+	const sock = session?.sock;
+	if (!sock) return;
+	const say = (text) => sock.sendMessage(chatJid, { text }).catch((error) => log.warn('[send] could not reply:', error?.message ?? error));
+	const total = songs.length;
+	log.info(`[send] list of ${total} song(s) for ${chatJid}`);
+	await say(`بجيب ${total} ملف بالترتيب.`);
+	let sent = 0;
+	for (const [index, title] of songs.entries()) {
+		const step = index + 1;
+		await say(`${step}/${total} — «${title}»`);
+		let file;
+		try {
+			file = await downloadAudio(title);
+		} catch (error) {
+			log.warn(`[send] could not get "${title}": ${error?.message ?? error}`);
+			await say(`مش لاقي «${title}» — بكمل اللي بعده.`);
+			continue;
+		}
+		try {
+			if (file.size > MAX_AUDIO_BYTES) {
+				await say(`«${title}» كبير (${Math.round(file.size / 1048576)} ميجا)، وحد واتساب 16 ميجا.`);
+				continue;
+			}
+			const message = await sock.sendMessage(chatJid, {
+				audio: { url: file.path },
+				mimetype: 'audio/mpeg',
+				fileName: `${title}.mp3`,
+			});
+			rememberSent(message?.key?.id);
+			sent += 1;
+			log.info(`[send] ${step}/${total} sent "${title}" (${Math.round(file.size / 1024)} KB, ${file.source})`);
+		} catch (error) {
+			log.warn(`[send] could not send "${title}": ${error?.message ?? error}`);
+			await say(`مقدرتش أبعت «${title}» — بكمل اللي بعده.`);
+		} finally {
+			await unlink(file.path).catch(() => {});
+		}
+	}
+	await say(`خلصت — ${sent}/${total} ملف.`);
+	log.info(`[send] list finished: ${sent}/${total} sent to ${chatJid}`);
 }
 
 /**
@@ -2288,6 +2373,7 @@ async function main() {
 	log.info(`[config] media folder: ${config.mediaDir}`);
 	log.info(`[config] session folder: ${config.authDir}`);
 	log.info(`[config] permissions file: ${config.permsFile} (group admins can command: ${config.adminsCanCommand})`);
+	log.info(`[config] playlists file: ${playlists.file}`);
 	log.info(`[config] calling: ${callJid()}`);
 	logMemory('startup');
 	startMemoryLog();

@@ -78,7 +78,7 @@ test('Arabic names match however they are typed', async () => {
 });
 
 test('spoken Arabic commands are understood with or without the bang', () => {
-	assert.deepEqual(parseSpokenCommand('شغل مرجان مصطفى الجن'), { name: 'play', args: ['مرجان', 'مصطفى', 'الجن'], query: 'مرجان مصطفى الجن' });
+	assert.deepEqual(parseSpokenCommand('شغل مرجان مصطفى الجن'), { name: 'play', args: ['مرجان', 'مصطفى', 'الجن'], query: 'مرجان مصطفى الجن', raw: 'مرجان مصطفى الجن' });
 	assert.equal(parseSpokenCommand('!شغل')?.name, 'play');
 	assert.equal(parseSpokenCommand('سكب')?.name, 'skip');
 	assert.equal(parseSpokenCommand('وقف')?.name, 'stop');
