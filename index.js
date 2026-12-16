@@ -2284,6 +2284,10 @@ function startQrPage() {
 	const port = Number(process.env.PORT || 0);
 	if (!port) return;
 	const server = createServer(async (req, res) => {
+		if ((req.url || '').startsWith('/bridge/')) {
+			await bridge.handle(req, res, { readBody, deliver: deliverAppCommand });
+			return;
+		}
 		if ((req.url || '').startsWith('/qr.png')) {
 			if (!currentQr) {
 				res.writeHead(404, { 'content-type': 'text/plain' });
