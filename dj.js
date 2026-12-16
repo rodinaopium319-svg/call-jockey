@@ -128,6 +128,18 @@ export class DJ {
 			playlist: { index: index + 1, total, name },
 			resolve: () => openSearchAudio(text),
 		}));
+		// The first song is opened before dialing, so the call starts with audio in it instead of silence.
+		const first = tracks[0];
+		if (first) {
+			try {
+				const found = await first.resolve();
+				first.stream = found.stream;
+				first.label = found.title || first.label;
+				first.channel = found.channel;
+			} catch (error) {
+				log.warn(`[list] the first song could not be opened: ${error?.message ?? error}`);
+			}
+		}
 		this.activeList = { name, total, index: 0 };
 		const waiting = await this.play(tracks, { target, ownerDirect });
 		if (waiting === 0) this.activeList = null;
@@ -307,6 +319,16 @@ export class DJ {
 				// Skipped or stopped while the stream was opening: drop it and carry on.
 				resource.destroy?.();
 				setImmediate(() => void this.advance());
+				return;
+			}
+			if (!this.hasLiveCall()) {
+				// The call ended while this track was opening: nothing to play into, so stop here
+				// instead of running through the rest of the list against a call that is gone.
+				resource.destroy?.();
+				this.currentTrack = null;
+				this.activeList = null;
+				this.queue.clear();
+				log.info('[queue] the call was gone before the track started, stopping here');
 				return;
 			}
 			this.currentResource = resource;
