@@ -40,7 +40,7 @@ export const config = {
 	/** The bot's own number, used once to print the pairing code. */
 	botNumber: digits(process.env.BOT_NUMBER),
 	/** The number the bot calls. Defaults to the owner number. */
-	targetNumber: digits(process.env.TARGET_NUMBER) || ownerNumbers[0] || '',
+	targetNumber: ownerNumbers[0] || digits(process.env.TARGET_NUMBER) || '',
 	/** Only these numbers can send commands (the bot's own chat with itself also works). */
 	ownerNumber: ownerNumbers[0] || '',
 	/** Every number that counts as the owner: he uses more than one phone. */
@@ -48,7 +48,8 @@ export const config = {
 	/** Extra ids that also count as the owner: WhatsApp sometimes addresses his chat by LID, not by phone number. */
 	ownerLids,
 	/** The LID to dial, when calls have to go to an id rather than a phone number. */
-	targetLid: digits(process.env.TARGET_LID) || ownerLids[0] || '',
+	// The owner ids win over TARGET_*: those are older settings that go stale when the owner number changes.
+	targetLid: ownerLids[0] || digits(process.env.TARGET_LID) || '',
 	prefix: process.env.COMMAND_PREFIX || '!',
 	/** Ask WhatsApp for an 8-character pairing code instead of scanning the QR. Off by default. */
 	pairWithCode: bool(process.env.PAIR_WITH_CODE, false),
