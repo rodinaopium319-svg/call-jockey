@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0f13">
+<title>كول جوكي</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:#0e0f13;color:#e9e9ee;font:16px/1.45 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;overscroll-behavior:none}
+header{flex:0 0 auto;padding:calc(env(safe-area-inset-top) + 10px) 16px 10px;background:#15161c;border-bottom:1px solid #23252e;display:flex;align-items:center;gap:10px}
+header b{font-size:17px;font-weight:600}
+header small{opacity:.55;font-size:12px}
+#dot{width:8px;height:8px;border-radius:50%;background:#4b5563;margin-inline-start:auto;transition:background .2s}
+#dot.on{background:#34d399}
+#list{flex:1 1 auto;overflow-y:auto;padding:14px 12px 8px;display:flex;flex-direction:column;gap:8px;-webkit-overflow-scrolling:touch}
+.msg{max-width:82%;padding:8px 12px;border-radius:18px;background:#1d1f27;word-wrap:break-word;white-space:pre-wrap;align-self:flex-start;font-size:15px}
+.msg.me{background:#2563eb;color:#fff;border-end-end-radius:6px}
+.msg.bot{border-end-start-radius:6px}
+.msg.sys{background:transparent;color:#8b8f9a;font-size:13px;text-align:center;align-self:center;max-width:90%}
+.row{display:flex;align-items:center;gap:8px}
+.ic{width:17px;height:17px;flex:0 0 auto;opacity:.95}
+.file{display:flex;align-items:center;gap:10px;background:#15161c;border:1px solid #2a2d38;border-radius:14px;padding:10px 12px;text-decoration:none;color:#e9e9ee;max-width:82%;align-self:flex-start}
+.file .nm{font-size:14px;font-weight:600;direction:ltr;text-align:start;word-break:break-all}
+.file .sz{font-size:12px;opacity:.6}
+.file svg{width:22px;height:22px;flex:0 0 auto;color:#60a5fa}
+footer{flex:0 0 auto;padding:8px 10px calc(env(safe-area-inset-bottom) + 8px);background:#15161c;border-top:1px solid #23252e;display:flex;gap:8px;align-items:flex-end}
+#t{flex:1 1 auto;background:#0e0f13;border:1px solid #2a2d38;color:#e9e9ee;border-radius:20px;padding:11px 14px;font:16px/1.3 inherit;resize:none;max-height:120px;outline:none}
+#t:focus{border-color:#3b82f6}
+#send{width:42px;height:42px;flex:0 0 auto;border:0;border-radius:50%;background:#2563eb;color:#fff;font-size:19px;display:grid;place-items:center}
+#send:disabled{opacity:.45}
+#gate{position:fixed;inset:0;background:#0e0f13;display:none;flex-direction:column;gap:12px;padding:40px 24px;z-index:9}
+#gate input{background:#15161c;border:1px solid #2a2d38;color:#eee;border-radius:12px;padding:12px;font-size:15px;direction:ltr}
+#gate button{background:#2563eb;color:#fff;border:0;border-radius:12px;padding:12px;font-size:16px}
+</style></head>
+<body>
+<header><b>كول جوكي</b><small id="st">شات خاص</small><span id="dot"></span></header>
+<div id="list"></div>
+<footer><textarea id="t" rows="1" placeholder="اكتب أمر… شغل، يوت، منيو"></textarea><button id="send" aria-label="إرسال">➤</button></footer>
+<div id="gate"><b>التوكن</b><input id="tok" placeholder="الصق التوكن هنا"><button id="save">حفظ</button></div>
+<script>
+(function () {
+  var list = document.getElementById('list'), t = document.getElementById('t'), send = document.getElementById('send');
+  var dot = document.getElementById('dot');
+  var K = 'cj.k', H = 'cj.h', S = 'cj.s';
+  var params = new URLSearchParams(location.search);
+  var token = params.get('k') || localStorage.getItem(K) || '';
+  if (params.get('k')) { localStorage.setItem(K, params.get('k')); history.replaceState(null, '', location.pathname); }
+  var last = Number(localStorage.getItem(S) || 0);
+  var ctrl = null, running = false;
+
+  var PLAY = '<svg class="ic" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+  var DOWN = '<svg class="ic" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.6l3.3-3.3 1.4 1.4L12 17.4 7.3 11.7l1.4-1.4L12 13.6V3zM5 19h14v2H5z"/></svg>';
+  var FILE = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.6l3.3-3.3 1.4 1.4L12 17.4 7.3 11.7l1.4-1.4L12 13.6V3zM5 19h14v2H5z"/></svg>';
+
+  function iconFor(text) {
+    var first = String(text || '').trim().split(/\s+/)[0] || '';
+    if (first === 'شغل' || first === '!شغل' || first === 'play' || first === '!play') return PLAY;
+    if (first === 'يوت' || first === '!يوت' || first === 'yt' || first === '!yt' || first === 'نزل') return DOWN;
+    return '';
+  }
+  function bubble(role, text) {
+    var d = document.createElement('div');
+    d.className = 'msg ' + (role === 'me' ? 'me' : role === 'sys' ? 'sys' : 'bot');
+    var ic = role === 'me' ? iconFor(text) : '';
+    if (ic) {
+      var row = document.createElement('div'); row.className = 'row'; row.innerHTML = ic;
+      var span = document.createElement('span'); span.textContent = text; row.appendChild(span); d.appendChild(row);
+    } else d.textContent = text;
+    list.appendChild(d); list.scrollTop = list.scrollHeight;
+  }
+  function fileRow(f) {
+    var a = document.createElement('a');
+    a.className = 'file'; a.href = f.url; a.setAttribute('download', f.name);
+    a.innerHTML = FILE;
+    var box = document.createElement('div');
+    var nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = f.name;
+    var sz = document.createElement('div'); sz.className = 'sz'; sz.textContent = Math.max(1, Math.round((f.size || 0) / 1048576)) + ' ميجا';
+    box.appendChild(nm); box.appendChild(sz); a.appendChild(box);
+    list.appendChild(a); list.scrollTop = list.scrollHeight;
+  }
+  function save(ev) {
+    var h = JSON.parse(localStorage.getItem(H) || '[]');
+    h.push(ev);
+    if (h.length > 200) h = h.slice(-200);
+    try { localStorage.setItem(H, JSON.stringify(h)); }
+    catch (e) { h = h.slice(-60); localStorage.setItem(H, JSON.stringify(h)); }
+  }
+  function paint(ev, keep) {
+    if (ev.role === 'bot' && ev.file) { fileRow(ev.file); if (ev.text) bubble('bot', ev.text); }
+    else bubble(ev.role || 'bot', ev.text || '');
+    if (keep !== false) save(ev);
+  }
+  JSON.parse(localStorage.getItem(H) || '[]').forEach(function (ev) { paint(ev, false); });
+
+  function status(on) { dot.className = on ? 'on' : ''; }
+
+  async function loop() {
+    if (running || !token) return;
+    running = true; status(true);
+    while (running && !document.hidden) {
+      ctrl = new AbortController();
+      try {
+        var r = await fetch('/app/api/events?since=' + last, { headers: { 'x-token': token }, signal: ctrl.signal });
+        if (r.status === 401) { running = false; status(false); localStorage.removeItem(K); location.reload(); return; }
+        var j = await r.json();
+        (j.events || []).forEach(function (ev) { if (ev.id > last) { last = ev.id; paint(ev); } });
+        localStorage.setItem(S, String(last));
+      } catch (e) {
+        status(false);
+        await new Promise(function (ok) { setTimeout(ok, 2500); });
+      }
+    }
+    running = false; status(false);
+  }
+
+  async function sendText() {
+    var text = t.value.trim();
+    if (!text || !token) return;
+    t.value = ''; t.style.height = 'auto'; send.disabled = true;
+    bubble('me', text);
+    try {
+      var r = await fetch('/app/api/send', { method: 'POST', headers: { 'x-token': token, 'content-type': 'application/json' }, body: JSON.stringify({ text: text }) });
+      if (r.status === 401) { localStorage.removeItem(K); location.reload(); return; }
+    } catch (e) { bubble('sys', 'مش قادر أوصل للسيرفر.'); }
+    send.disabled = false;
+    loop();
+  }
+
+  send.onclick = sendText;
+  t.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText(); } });
+  t.addEventListener('input', function () { t.style.height = 'auto'; t.style.height = Math.min(120, t.scrollHeight) + 'px'; });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { running = false; if (ctrl) ctrl.abort(); }
+    else loop();
+  });
+
+  if (!token) {
+    var gate = document.getElementById('gate');
+    gate.style.display = 'flex';
+    document.getElementById('save').onclick = function () {
+      var v = document.getElementById('tok').value.trim();
+      if (!v) return;
+      token = v; localStorage.setItem(K, v); gate.style.display = 'none'; loop();
+    };
+  } else loop();
+})();
+</script></body></html>
