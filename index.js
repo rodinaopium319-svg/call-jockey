@@ -195,6 +195,9 @@ let sweepRun = null;
 /** The chat the last command came from, so a stream that fails mid-call can report there. */
 let lastChatJid = null;
 
+/** The jid the owner's own chat uses right now: the one form that is known to have his device. */
+let ownerCallPeer = null;
+
 /** The owner's LID (WhatsApp's privacy id for the same person), learned at connect time. */
 let ownerLid = null;
 
@@ -1446,6 +1449,10 @@ async function handleMessage(message) {
 	if (!inGroup) {
 		const key = message.key ?? {};
 		log.info(`[dm] remoteJid=${key.remoteJid ?? '-'} remoteJidAlt=${key.remoteJidAlt ?? '-'} senderPn=${key.senderPn ?? '-'} participant=${key.participant ?? '-'} participantAlt=${key.participantAlt ?? '-'}`);
+		if (context.isOwner && chatJid) {
+			if (ownerCallPeer !== chatJid) log.info(`[call] the owner's chat is ${chatJid}: that is the peer to ring`);
+			ownerCallPeer = chatJid;
+		}
 	}
 	const context = {
 		isOwner: message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid)),
@@ -1453,7 +1460,7 @@ async function handleMessage(message) {
 		mentions: message.message?.extendedTextMessage?.contextInfo?.mentionedJid ?? [],
 		perms,
 		resolveIds,
-		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
+		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: ownerCallPeer ?? callJid(), kind: 'direct' },
 		// Only the owner is ever rung by the bot on its own: a song from him in a private chat may
 		// start the call, nobody else's may.
 		ownerDirect: !inGroup && (message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid))),
@@ -1628,6 +1635,18 @@ const lastLinks = new Map();
  * A private chat gets a ring, not a link: the owner asked for a call with the bot, and a link in a
  * one-to-one chat is a detour. The bot only rings when he asks, never on its own.
  */
+/** Dials once, and once more a moment later: a call that just ended leaves the peer briefly busy. */
+async function placeWithRetry(manager, peer) {
+	try {
+		return await manager.place(peer);
+	} catch (error) {
+		if (!/no callable devices/i.test(String(error?.message ?? error))) throw error;
+		log.info(`[call] ${peer} had no callable device just now, trying again in a moment`);
+		await delay(1500);
+		return manager.place(peer);
+	}
+}
+
 async function ringOwner({ chatJid }) {
 	const manager = session?.calls;
 	if (!manager?.place) {
@@ -1638,6 +1657,7 @@ async function ringOwner({ chatJid }) {
 	// The peer of this very chat is the one to dial: whatever form WhatsApp used for it is the form
 	// that has a device registered. The configured ids are only fallbacks.
 	const candidates = [...new Set([
+		ownerCallPeer,
 		chatJid,
 		config.targetNumber ? jidFor(config.targetNumber) : null,
 		callJid(),
@@ -1646,7 +1666,8 @@ async function ringOwner({ chatJid }) {
 	const failures = [];
 	for (const peer of candidates) {
 		try {
-			const call = await manager.place(peer);
+			const call = await placeWithRetry(manager, peer);
+			ownerCallPeer = peer;
 			session.dj?.adopt(call, { kind: 'direct', jid: peer });
 			logMemory('call-start');
 			log.info(`[call] rang ${peer} and it is ringing`);
@@ -2011,7 +2032,7 @@ async function start() {
 
 		if (connection === 'open') {
 			log.info(`[wa] connected as ${sock.user?.id ?? 'unknown'}`);
-			log.info(`[cmd] ${config.ownerNumbers.length} owner number(s) and ${config.ownerLids.length} owner LID(s) loaded`);
+			log.info(`[cmd] ${config.ownerNumbers.length} owner number(s) and ${config.ownerLids.length} owner LID(s) loaded: numbers ${config.ownerNumbers.join(',') || '-'} / LIDs ${config.ownerLids.join(',') || '-'} / target ${config.targetLid || config.targetNumber || '-'}`);
 			void resolveOwnerLid(sock);
 			if (!session.calls) {
 				session.calls = createCallManager(sock);
