@@ -275,7 +275,7 @@ export async function runCommand({ command, dj, mediaDir, context = {} }) {
 			const tracks = await matchTracks(mediaDir, command.query);
 			if (tracks.length > 0) {
 				try {
-					const waiting = await dj.play(tracks, { target: context?.target });
+					const waiting = await dj.play(tracks, { target: context?.target, ownerDirect: context?.ownerDirect });
 					const names = fileList(tracks.map((track) => trackLabel(track)), 5);
 					return `بشغّل ${tracks.length} ملف:\n${names}\n${waiting} في الطابور.`;
 				} catch (error) {
@@ -289,7 +289,7 @@ export async function runCommand({ command, dj, mediaDir, context = {} }) {
 			try {
 				const found = await openSearchAudio(command.query);
 				try {
-					await dj.play([{ stream: found.stream, label: found.title, source: found.source }], { target: context?.target });
+					await dj.play([{ stream: found.stream, label: found.title, source: found.source }], { target: context?.target, ownerDirect: context?.ownerDirect });
 				} catch (error) {
 					return `مقدرتش أبدأ المكالمة: ${arabicReason(error?.message)}`;
 				}
@@ -308,7 +308,7 @@ export async function runCommand({ command, dj, mediaDir, context = {} }) {
 			try {
 				const found = await openYtAudio(link, { source: 'YouTube' });
 				try {
-					await dj.play([{ stream: found.stream, label: found.title, source: found.source }], { target: context?.target });
+					await dj.play([{ stream: found.stream, label: found.title, source: found.source }], { target: context?.target, ownerDirect: context?.ownerDirect });
 				} catch (error) {
 					return `مقدرتش أبدأ المكالمة: ${arabicReason(error?.message)}`;
 				}

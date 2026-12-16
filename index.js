@@ -1418,6 +1418,9 @@ async function handleMessage(message) {
 		perms,
 		resolveIds,
 		target: inGroup ? { jid: chatJid, kind: 'group' } : { jid: callJid(), kind: 'direct' },
+		// Only the owner is ever rung by the bot on its own: a song from him in a private chat may
+		// start the call, nobody else's may.
+		ownerDirect: !inGroup && (message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid))),
 	};
 	// The bot's own moderators are the owner's business alone: who is on that list, and who joins it.
 	// A promoted person runs everything else in his own group, WhatsApp admin or not.

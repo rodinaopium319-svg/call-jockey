@@ -57,7 +57,7 @@ export class DJ {
 	}
 
 	/** Adds tracks and makes sure a call is up and something is playing. Returns the queue length. */
-	async play(tracks, { target } = {}) {
+	async play(tracks, { target, ownerDirect = false } = {}) {
 		const list = Array.isArray(tracks) ? tracks : [tracks];
 		this.cancelIdleHangup();
 		const liveAnswered = this.answered && this.call && this.call.status !== CallStatus.Ended;
@@ -81,7 +81,7 @@ export class DJ {
 			}
 		}
 		const live = this.call && this.call.status !== CallStatus.Ended;
-		if (!live && !this.answered && !config.autoDialOnPlay) {
+		if (!live && !this.answered && !config.autoDialOnPlay && !ownerDirect) {
 			// Nobody asked for a call: a song on its own never dials anyone. The owner asks for a
 			// link, or rings the bot, and the music goes into that call.
 			for (const track of list) {
