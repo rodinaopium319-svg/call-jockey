@@ -121,6 +121,8 @@ export class DJ {
 
 	/** Watches one call: state changes, and who comes and goes in a group call. */
 	attach(call) {
+		call.on?.('waitingRoom', (room) => void this.drainWaitingRoom(call, room));
+		if (call.waitingRoom) void this.drainWaitingRoom(call, call.waitingRoom);
 		call.on?.('participantJoin', (participant) => log.info(`[call] joined: ${participant?.jid ?? 'someone'}`));
 		call.on?.('participantLeave', (participant) => log.info(`[call] left: ${participant?.jid ?? 'someone'}`));
 		call.on('stateChange', (oldState, newState) => {
@@ -129,6 +131,27 @@ export class DJ {
 			logMemory(`call ${newState.status}`);
 			if (newState.status === CallStatus.Ended) this.onCallEnded(newState.endReason);
 		});
+	}
+
+	/**
+	 * Lets everyone waiting at the door in, immediately. The bot opened the call, so nobody should
+	 * sit on "waiting for the link creator's approval".
+	 */
+	async drainWaitingRoom(call, room) {
+		const users = room?.users ?? [];
+		if (users.length === 0) return;
+		if (!room?.isAdmin) {
+			log.warn(`[call] ${users.length} waiting to join, but this device is not allowed to admit them`);
+			return;
+		}
+		for (const user of users) {
+			try {
+				await call.admit(user.jid);
+				log.info(`[call] admitted ${user.jid} from the waiting room`);
+			} catch (error) {
+				log.warn(`[call] could not admit ${user.jid}: ${error?.message ?? error}`);
+			}
+		}
 	}
 
 	/**
@@ -167,6 +190,11 @@ export class DJ {
 		this.call = call;
 		this.answered = false;
 		this.attach(call);
+		// A call link the bot made should never park anyone in a waiting room: whoever the owner
+		// sends the link to walks straight in.
+		await call.setApprovalRequired?.(false)
+			.then(() => log.info('[call] waiting room is off: anyone with the link joins without approval'))
+			.catch((error) => log.warn(`[call] could not switch the waiting room off: ${error?.message ?? error}`));
 		const waitMs = group ? this.groupActiveTimeoutMs : this.activeTimeoutMs;
 		try {
 			await entersState(call, CallStatus.Active, waitMs);
