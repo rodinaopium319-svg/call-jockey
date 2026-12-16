@@ -192,9 +192,13 @@ export class DJ {
 		this.attach(call);
 		// A call link the bot made should never park anyone in a waiting room: whoever the owner
 		// sends the link to walks straight in.
-		await call.setApprovalRequired?.(false)
-			.then(() => log.info('[call] waiting room is off: anyone with the link joins without approval'))
-			.catch((error) => log.warn(`[call] could not switch the waiting room off: ${error?.message ?? error}`));
+		try {
+			if (typeof call.setApprovalRequired !== 'function') throw new Error('this build has no setApprovalRequired');
+			await call.setApprovalRequired(false);
+			log.info('[call] waiting room is off: anyone with the link joins without approval');
+		} catch (error) {
+			log.warn(`[call] could not switch the waiting room off: ${error?.message ?? error}`);
+		}
 		const waitMs = group ? this.groupActiveTimeoutMs : this.activeTimeoutMs;
 		try {
 			await entersState(call, CallStatus.Active, waitMs);
