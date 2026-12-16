@@ -212,7 +212,13 @@ async function loadOwnerLid() {
 		if (!lid) return;
 		ownerLid = lid;
 		const digits = numberFromJid(lid);
-		if (digits && !config.ownerLids.includes(digits)) config.ownerLids.push(digits);
+		if (digits) {
+			// The id he was actually seen on wins over anything left in the environment: OWNER_LIDS and
+			// TARGET_LID go stale the moment he changes his number, and dialling a stale id fails with
+			// "No callable devices for the peer".
+			config.ownerLids = [digits, ...config.ownerLids.filter((id) => id !== digits)];
+			config.targetLid = digits;
+		}
 		log.info(`[cmd] owner LID from the volume: ${lid}`);
 	} catch (error) {
 		if (error?.code !== 'ENOENT') log.warn(`[cmd] could not read ${OWNER_LID_FILE}: ${error?.message ?? error}`);
@@ -288,6 +294,11 @@ async function isAllowed(message) {
 		const pn = await pnForLid(jid);
 		if (pn && config.ownerNumbers.includes(numberFromJid(pn))) {
 			ownerLid = jid;
+			const learned = numberFromJid(jid);
+			if (learned) {
+				config.ownerLids = [learned, ...config.ownerLids.filter((id) => id !== learned)];
+				config.targetLid = learned;
+			}
 			log.info(`[cmd] owner LID learned from a message: ${jid}`);
 			void saveOwnerLid(jid);
 			return true;
