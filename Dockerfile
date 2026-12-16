@@ -18,7 +18,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY index.js dj.js commands.js queue.js config.js logger.js yt.js perms.js playlists.js groupSettings.js access.js stickers.js menu.js tiktok.js stickerPack.js heavy.js ytCheck.js audio.js whisper.js memory.js ./
+# Every root module, by glob: a hand-written list is how playlists.js and then bridge.js went missing.
+COPY *.js ./
 COPY media ./media
 
 # The WhatsApp session lives here. Mount a volume at /data so a restart keeps the pairing.
