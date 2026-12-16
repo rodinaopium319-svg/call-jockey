@@ -1354,6 +1354,9 @@ async function handleMessage(message) {
 	const chatJid = message.key.remoteJid;
 	const inGroup = String(chatJid ?? '').endsWith('@g.us');
 	const text = extractText(message.message);
+	// Declared before anything reads it: the TikTok branch below logs the sender, and reading it
+	// earlier than its declaration threw "Cannot access 'sender' before initialization".
+	const sender = senderJids(message).map((jid) => numberFromJid(jid)).join('/');
 	if (inGroup && (await enforceKicked({ message, chatJid }))) return;
 	if (inGroup && (await enforceLinksBlocker({ message, chatJid, text }))) return;
 	if (inGroup && (await enforceContactsBlocker({ message, chatJid, text }))) return;
@@ -1392,7 +1395,6 @@ async function handleMessage(message) {
 	const command = parseSpokenCommand(text)
 		?? parseCommand(text, config.prefix)
 		?? (normalizeArabic(text).includes('منيو') ? { name: 'menu', args: [], query: '' } : null);
-	const sender = senderJids(message).map((jid) => numberFromJid(jid)).join('/');
 	if (!command) {
 		// Says exactly what arrived, so a word the bot did not recognise can be seen instead of guessed at.
 		if (String(text ?? '').trim()) log.info(`[cmd] no command in "${String(text).trim().slice(0, 60)}" from ${sender} in ${inGroup ? chatJid : 'direct'}`);
