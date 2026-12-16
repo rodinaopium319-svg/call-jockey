@@ -153,6 +153,10 @@ function settingSwitch(words) {
 	return on ? 'contactsOn' : 'contactsOff';
 }
 
+/** The maps again with every key normalised, because the input is normalised before it is looked up. */
+const PAIRS_N = new Map([...SPOKEN_PAIRS].map(([phrase, name]) => [normalizeArabic(phrase), name]));
+const SPOKEN_N = new Map([...SPOKEN].map(([phrase, name]) => [normalizeArabic(phrase), name]));
+
 /** Reads a command written the way he writes it: "شغل مرجان مصطفى الجن" or "!play test". */
 export function parseSpokenCommand(text) {
 	const trimmed = String(text ?? '').trim();
@@ -163,13 +167,26 @@ export function parseSpokenCommand(text) {
 	// Three-word phrases before two: «اقفل مانع الروابط» is not «اقفل».
 	for (const size of [3, 2]) {
 		if (words.length < size) continue;
-		const phrase = SPOKEN_PAIRS.get(words.slice(0, size).join(' '));
+		const phrase = PAIRS_N.get(words.slice(0, size).join(' '));
 		if (phrase) return { name: phrase, args: parts.slice(size), query: parts.slice(size).join(' ') };
 	}
 	const setting = settingSwitch(words);
 	if (setting) return { name: setting, args: parts.slice(1), query: parts.slice(1).join(' ') };
-	const name = SPOKEN.get(first);
+	// Longest phrase first: «مسح المطرودين» and «تيك توك» are two words, and a one-word lookup
+	// never found them.
+	let name = null;
+	let used = 1;
+	for (const size of [3, 2, 1]) {
+		if (words.length < size) continue;
+		const hit = SPOKEN_N.get(words.slice(0, size).join(' '));
+		if (hit) {
+			name = hit;
+			used = size;
+			break;
+		}
+	}
 	if (!name) return null;
+	if (used > 1) return { name, args: parts.slice(used), query: parts.slice(used).join(' ') };
 	if (name === 'whisper') {
 		// The whisper keeps the line breaks he typed, so text on the next line works too.
 		const rest = trimmed.slice(parts[0].length).replace(/^[\s:]+/, '').trim();

@@ -39,7 +39,7 @@ test('a section row runs that section command, and nothing else', () => {
 	assert.equal(commandFromAction('act_1_0'), 'سكب');
 	assert.equal(commandFromAction('act_2_0'), 'علي الصوت');
 	assert.equal(commandFromAction('act_5_2'), 'منع جهات الاتصال');
-	assert.equal(commandFromAction('act_5_4'), 'قائمة المشرفين');
+	assert.equal(commandFromAction('act_6_1'), 'قائمة المشرفين');
 	assert.equal(commandFromAction('act_9_0'), null);
 	assert.equal(commandFromAction('menu_1'), null);
 	// Every action in every section is a command the bot actually knows.
