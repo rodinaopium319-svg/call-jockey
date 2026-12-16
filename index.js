@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
@@ -1969,8 +1969,16 @@ async function start() {
 			if (session) session.calls = null;
 			if (session) session.dj = null;
 			if (loggedOut) {
-				log.error('[wa] delete the auth folder and pair the number again');
-				process.exit(1);
+				// The device was removed in WhatsApp. The old keys are dead, so clear them and pair again:
+				// exiting here only makes the host restart us into the same dead keys, over and over.
+				log.error('[wa] this session was logged out: clearing the auth folder and pairing again');
+				await rm(config.authDir, { recursive: true, force: true }).catch((error) => {
+					log.warn(`[wa] could not clear ${config.authDir}: ${error?.message ?? error}`);
+				});
+				setTimeout(() => {
+					start().catch((error) => log.error('[wa] could not start a fresh pairing:', error?.message ?? error));
+				}, 1500);
+				return;
 			}
 			setTimeout(() => {
 				start().catch((error) => {
