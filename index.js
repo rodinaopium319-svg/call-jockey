@@ -13,6 +13,7 @@ import { DJ } from './dj.js';
 import { logMemory, startMemoryLog } from './memory.js';
 import { Permissions } from './perms.js';
 import { Playlists } from './playlists.js';
+import { createBridge } from './bridge.js';
 import { GroupSettings } from './groupSettings.js';
 import { imageToSticker, videoSound, videoToSticker, firstFrame } from './stickers.js';
 import { menuTop, menuRows, menuButtons, sectionBody, sectionButtons, sectionFromReply, sectionRows, sectionText, commandFromAction } from './menu.js';
@@ -132,6 +133,13 @@ const pendingWhisper = new PendingWhisper({
 /** Promotions, per group, kept on the volume. */
 const perms = new Permissions(config.permsFile);
 const playlists = new Playlists(process.env.PLAYLISTS_FILE || path.join(path.dirname(config.permsFile), 'playlists.json'));
+/** The chat app talks to the bot through this; off unless BRIDGE_TOKEN and APP_URL are set. */
+const bridge = createBridge({
+	log,
+	token: String(process.env.BRIDGE_TOKEN || ''),
+	appUrl: String(process.env.APP_URL || ''),
+	filesDir: path.join(path.dirname(config.permsFile), 'bridge-files'),
+});
 
 /** Switches he turns on per group, also kept on the volume. */
 const groupSettings = new GroupSettings(config.groupSettingsFile);
@@ -1348,6 +1356,17 @@ async function enforceContactsBlocker({ message, chatJid, text }) {
 	return true;
 }
 
+/** A command typed in the app runs here as if it came from the owner's own chat. */
+async function deliverAppCommand(text) {
+	const jid = ownerCallPeer || callJid();
+	await handleMessage({
+		key: { remoteJid: jid, fromMe: false, id: `APP-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, participant: jid },
+		message: { conversation: text },
+		pushName: 'App',
+		messageTimestamp: Math.floor(Date.now() / 1000),
+	});
+}
+
 async function handleMessage(message) {
 	if (!message?.message || !message.key) return;
 	if (sentIds.has(message.key.id)) return;
@@ -2075,6 +2094,7 @@ async function start() {
 		syncFullHistory: false,
 	});
 	session = { sock, state, calls: null, dj: null };
+	bridge.watch(sock, isOwnerChat);
 
 	sock.ev.on('creds.update', saveCreds);
 	sock.ev.on('messages.upsert', async ({ messages, type }) => {
@@ -2376,6 +2396,7 @@ async function main() {
 	log.info(`[config] session folder: ${config.authDir}`);
 	log.info(`[config] permissions file: ${config.permsFile} (group admins can command: ${config.adminsCanCommand})`);
 	log.info(`[config] playlists file: ${playlists.file}`);
+	log.info(`[config] bridge: ${process.env.BRIDGE_TOKEN && process.env.APP_URL ? `on, app at ${process.env.APP_URL}` : 'off (BRIDGE_TOKEN/APP_URL not set)'}`);
 	log.info(`[config] calling: ${callJid()}`);
 	logMemory('startup');
 	startMemoryLog();
