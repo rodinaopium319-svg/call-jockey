@@ -21,6 +21,8 @@ import { createChatApp } from './chatapp.js';
 
 const PORT = Number(process.env.PORT || 8080);
 const TOKEN = String(process.env.CHAT_TOKEN || '');
+/** One place for the stream quality: 96 kbps Opus stereo at 48 kHz (~43 MB/hour). */
+const OPUS_BITRATE = String(process.env.OPUS_BITRATE || '96k');
 const STATE_DIR = process.env.CHAT_STATE_DIR || '/data/app';
 const AUDIO_DIR = path.join(STATE_DIR, 'audio');
 const COOKIES = process.env.YTDLP_COOKIES || path.join(STATE_DIR, 'cookies.txt');
@@ -65,7 +67,7 @@ function createRadio(log) {
 	const encoder = spawn('ffmpeg', [
 		'-hide_banner', '-loglevel', 'error',
 		'-f', 's16le', '-ar', '48000', '-ac', '2', '-i', 'pipe:0',
-		'-c:a', 'libopus', '-b:a', '64k', '-application', 'audio',
+		'-c:a', 'libopus', '-b:a', OPUS_BITRATE, '-application', 'audio',
 		'-f', 'ogg', 'pipe:1',
 	], { stdio: ['pipe', 'pipe', 'pipe'] });
 	encoder.stdout.on('data', (chunk) => {
@@ -144,7 +146,7 @@ function encodeToOpus(stream, out) {
 			'-hide_banner', '-loglevel', 'error',
 			'-i', 'pipe:0',
 			'-vn', '-ac', '2', '-ar', '48000',
-			'-c:a', 'libopus', '-b:a', '64k', '-application', 'audio',
+			'-c:a', 'libopus', '-b:a', OPUS_BITRATE, '-application', 'audio',
 			'-f', 'ogg', '-y', out,
 		], { stdio: ['pipe', 'pipe', 'pipe'] });
 		let stderr = '';
