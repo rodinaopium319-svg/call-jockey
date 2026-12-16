@@ -289,9 +289,11 @@ export async function runCommand({ command, dj, mediaDir, context = {} }) {
 				} catch (error) {
 					return `مقدرتش أبدأ المكالمة: ${arabicReason(error?.message)}`;
 				}
-				return `بشغّل من ${SOURCE_AR[found.source] ?? found.source}: ${found.title}`;
+				const where = found.channel ? ` — قناة ${found.channel}` : '';
+				return `بشغّل من ${SOURCE_AR[found.source] ?? found.source}: ${found.title}${where}`;
 			} catch (error) {
-				return `مش لاقي "${command.query}".\n${arabicProblems(error?.message)}`;
+				const detail = arabicProblems(error?.message);
+				return detail ? `مش لاقي "${command.query}".\n${detail}` : `مش لاقي "${command.query}".`;
 			}
 		}
 		case 'yt': {

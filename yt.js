@@ -131,7 +131,7 @@ function searchOnce(source, query, limit) {
 			'--no-progress',
 			'--flat-playlist',
 			'--print',
-			'%(title)s\t%(url)s\t%(webpage_url)s',
+			'%(title)s\t%(url)s\t%(webpage_url)s\t%(channel)s',
 			`${source.prefix}${limit}:${query}`,
 		];
 		const child = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -154,9 +154,9 @@ function searchOnce(source, query, limit) {
 		child.once('close', (code) => {
 			clearTimeout(timer);
 			const rows = out.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
-				const [title, url, page] = line.split('\t');
+				const [title, url, page, channel] = line.split('\t');
 				const link = [url, page].map((value) => String(value ?? '').trim()).find((value) => /^https?:\/\//.test(value));
-				return { title: String(title ?? '').trim(), url: link ?? '' };
+				return { title: String(title ?? '').trim(), url: link ?? '', channel: String(channel ?? '').trim() };
 			}).filter((row) => row.title && row.url);
 			if (rows.length === 0) {
 				const why = errorLine(stderr) || lastLine(stderr);
@@ -169,6 +169,23 @@ function searchOnce(source, query, limit) {
 	});
 }
 
+/**
+ * The searches to try for one request, most specific first: everything he typed, then the opening
+ * words (the artist and the song usually come first), then the words that carry the meaning.
+ */
+export function searchQueries(query) {
+	const clean = normalizeArabic(String(query ?? '')).replace(/\s+/g, ' ').trim();
+	if (!clean) return [];
+	const words = clean.split(' ');
+	const stop = new Set(['علي', 'على', 'عليه', 'من', 'في', 'عشان', 'بتاع', 'بتاعة', 'الجديد', 'جدا', 'اوي', 'قوي', 'يا']);
+	const queries = [clean];
+	if (words.length > 4) queries.push(words.slice(0, 4).join(' '));
+	if (words.length > 3) queries.push(words.slice(0, 3).join(' '));
+	const keywords = words.filter((word) => word.length > 2 && !stop.has(word));
+	if (keywords.length >= 2 && keywords.join(' ') !== clean) queries.push(keywords.join(' '));
+	return [...new Set(queries)];
+}
+
 /** The best-scoring result for this search, or null when nothing is close enough. */
 async function bestMatch(source, query, { limit = 5, threshold = matchThreshold() } = {}) {
 	const rows = await searchOnce(source, query, limit);
@@ -177,6 +194,32 @@ async function bestMatch(source, query, { limit = 5, threshold = matchThreshold(
 		.sort((a, b) => b.score - a.score);
 	for (const row of ranked.slice(0, 3)) log.info(`[yt] ${source.label} "${query}" -> ${row.score} "${row.title}"`);
 	return ranked[0] && ranked[0].score >= threshold ? ranked[0] : null;
+}
+
+/**
+ * The best result across every query shape. A non-empty answer is always used: the score only
+ * decides which of the results wins, not whether anything plays at all.
+ */
+async function findBest(source, query, { limit = 5 } = {}) {
+	let best = null;
+	let anyRows = false;
+	for (const attempt of searchQueries(query)) {
+		let rows = [];
+		try {
+			rows = await searchOnce(source, attempt, limit);
+		} catch (error) {
+			log.warn(`[yt] ${source.label} search "${attempt}" failed: ${error?.message ?? error}`);
+			continue;
+		}
+		if (rows.length === 0) continue;
+		anyRows = true;
+		const ranked = rows.map((row) => ({ ...row, score: scoreTitle(attempt, row.title) })).sort((a, b) => b.score - a.score);
+		for (const row of ranked.slice(0, 2)) log.info(`[yt] ${source.label} "${attempt}" -> ${row.score} "${row.title}"`);
+		if (!best || ranked[0].score > best.score) best = { ...ranked[0], searchedAs: attempt };
+		if (best && best.score >= 0.8) break;
+	}
+	if (!best && !anyRows) log.info(`[yt] ${source.label} returned no result at all for "${query}"`);
+	return best;
 }
 
 const BASE_ARGS = [
@@ -307,14 +350,14 @@ export async function openSearchAudio(query, { timeoutMs = 20_000, sources = SEA
 	for (const source of sources) {
 		let pick = null;
 		try {
-			pick = await bestMatch(source, query, { threshold });
+			pick = await findBest(source, query);
 		} catch (error) {
 			problems.push(`${source.label}: ${error?.message ?? error}`);
 			log.warn(`[yt] ${source.label} search failed for "${query}": ${error?.message ?? error}`);
 			continue;
 		}
 		if (!pick) {
-			log.info(`[yt] ${source.label} had nothing close enough for "${query}"`);
+			log.info(`[yt] ${source.label} returned nothing for "${query}"`);
 			continue;
 		}
 		closest = closest ?? { ...pick, source: source.label };
@@ -328,9 +371,7 @@ export async function openSearchAudio(query, { timeoutMs = 20_000, sources = SEA
 		}
 	}
 	if (problems.length > 0) throw new StreamError(problems.join(' · '));
-	throw new StreamError(closest
-		? `مش لاقي "${query}". أقرب حاجة كانت "${closest.title}" على ${closest.source} ومش هي.`
-		: `مش لاقي "${query}".`);
+	throw new StreamError('يوتيوب مارجّعش أي نتيجة');
 }
 
 
@@ -408,7 +449,7 @@ export async function downloadAudio(query, { dir = tmpdir(), timeoutMs = 120_000
 	for (const source of SEARCH_SOURCES) {
 		let pick = null;
 		try {
-			pick = await bestMatch(source, query, { threshold });
+			pick = await findBest(source, query);
 		} catch (error) {
 			problems.push(`${source.label}: ${error?.message ?? error}`);
 			log.warn(`[yt] ${source.label} search failed for "${query}": ${error?.message ?? error}`);
@@ -420,7 +461,7 @@ export async function downloadAudio(query, { dir = tmpdir(), timeoutMs = 120_000
 			await downloadOnce(pick.url, base, timeoutMs);
 			const info = await stat(out);
 			log.info(`[yt] downloaded "${pick.title}" from ${source.label} (match ${pick.score}): ${Math.round(info.size / 1024)} KB`);
-			return { path: out, size: info.size, source: source.label, title: pick.title };
+			return { path: out, size: info.size, source: source.label, title: pick.title, channel: pick.channel };
 		} catch (error) {
 			problems.push(`${source.label}: ${error?.message ?? error}`);
 			log.warn(`[yt] ${source.label} download failed for "${pick.title}" (match ${pick.score}): ${error?.message ?? error}`);
@@ -428,7 +469,26 @@ export async function downloadAudio(query, { dir = tmpdir(), timeoutMs = 120_000
 		}
 	}
 	if (problems.length > 0) throw new StreamError(problems.join(' · '));
-	throw new StreamError(closest
-		? `مش لاقي "${query}". أقرب حاجة كانت "${closest.title}" على ${closest.source} ومش هي.`
-		: `مش لاقي "${query}".`);
+	throw new StreamError('يوتيوب مارجّعش أي نتيجة');
+}
+
+/** A read-only look at what the search would pick for a request, for checking a real box. */
+export async function searchCheck(query) {
+	const queries = searchQueries(query);
+	const rows = [];
+	for (const attempt of queries) {
+		try {
+			const found = await searchOnce(SEARCH_SOURCES[0], attempt, 5);
+			rows.push({
+				searchedAs: attempt,
+				results: found.map((row) => ({ title: row.title, channel: row.channel, score: scoreTitle(attempt, row.title) }))
+					.sort((a, b) => b.score - a.score)
+					.slice(0, 3),
+			});
+		} catch (error) {
+			rows.push({ searchedAs: attempt, error: String(error?.message ?? error) });
+		}
+	}
+	const best = await findBest(SEARCH_SOURCES[0], query).catch((error) => ({ error: String(error?.message ?? error) }));
+	return { query, queries, rows, best: best ? { title: best.title, channel: best.channel, score: best.score, searchedAs: best.searchedAs } : null };
 }

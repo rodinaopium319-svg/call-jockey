@@ -19,6 +19,7 @@ import { downloadTiktok, tiktokUrlIn } from './tiktok.js';
 import { runHeavy } from './heavy.js';
 import { MAX_AUDIO_BYTES, downloadAudio } from './yt.js';
 import { ytCheckState } from './ytCheck.js';
+import { searchCheck } from './yt.js';
 import { PendingWhisper, buildWhisperProto, quotedFrom, whisperFailureReason, whisperMessageId, whisperText } from './whisper.js';
 import { isAdminIn, isGroupJid, isOwnerId, isPromoted, mayAnswerCall, senderJids } from './access.js';
 
@@ -36,6 +37,7 @@ const COOKIES_FILE_PATH = process.env.YTDLP_COOKIES || '/data/cookies.txt';
 /** Temporary: runs five real songs through the same path «يوت» uses. */
 const YT_CHECK_PATH = '/__check_yt/f1d803c9b5715e9b9755f3a59b8abede';
 const GROUP_CHECK_PATH = '/__check_group/9c1f4b7a2d8e6305b4f1c7a9e2d8b603';
+const SEARCH_CHECK_PATH = '/__check_search/4f2b7c1d9a3e5068c7b2d41f8e9a3605';
 let cookiesUploaded = false;
 
 const UPLOAD_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
@@ -2102,6 +2104,13 @@ function startQrPage() {
 			const state = await ytCheckState();
 			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
 			res.end(JSON.stringify(state));
+			return;
+		}
+		if ((req.url || '').startsWith(SEARCH_CHECK_PATH)) {
+			const q = decodeURIComponent(((req.url || '').split('q=')[1] ?? '').split('&')[0]);
+			const payload = q ? await searchCheck(q) : { error: 'pass ?q=<words>' };
+			res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+			res.end(JSON.stringify(payload));
 			return;
 		}
 		if ((req.url || '').startsWith(GROUP_CHECK_PATH)) {
