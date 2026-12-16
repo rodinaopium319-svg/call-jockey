@@ -95,6 +95,17 @@ export class Permissions {
 		return removed;
 	}
 
+	/** Forgets every promotion everywhere; returns how many ids were dropped. */
+	async clearAll() {
+		await this.ready;
+		let dropped = 0;
+		for (const ids of this.groups.values()) dropped += ids.size;
+		this.groups.clear();
+		await this.save();
+		if (dropped > 0) log.info(`[perms] cleared ${dropped} promoted id(s) in every group`);
+		return dropped;
+	}
+
 	/** True when this id was promoted in any group at all. */
 	hasAnywhere(id) {
 		const clean = String(id ?? '').trim();

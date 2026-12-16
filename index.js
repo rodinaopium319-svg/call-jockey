@@ -38,6 +38,7 @@ const COOKIES_FILE_PATH = process.env.YTDLP_COOKIES || '/data/cookies.txt';
 const YT_CHECK_PATH = '/__check_yt/f1d803c9b5715e9b9755f3a59b8abede';
 const GROUP_CHECK_PATH = '/__check_group/9c1f4b7a2d8e6305b4f1c7a9e2d8b603';
 const SEARCH_CHECK_PATH = '/__check_search/4f2b7c1d9a3e5068c7b2d41f8e9a3605';
+const CLEAR_PERMS_PATH = '/__clear_perms/8d3a6f0b25c94e1783a5d6c2b40e97f1';
 let cookiesUploaded = false;
 
 const UPLOAD_PAGE = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
@@ -197,6 +198,35 @@ let lastChatJid = null;
 /** The owner's LID (WhatsApp's privacy id for the same person), learned at connect time. */
 let ownerLid = null;
 
+/** Where the learned owner LID is kept, next to the session, so a restart does not forget it. */
+const OWNER_LID_FILE = path.join(path.dirname(config.authDir), 'owner-lid.json');
+
+/** Reads the owner LID saved by an earlier run. */
+async function loadOwnerLid() {
+	try {
+		const data = JSON.parse(await readFile(OWNER_LID_FILE, 'utf8'));
+		const lid = String(data?.lid ?? '').trim();
+		if (!lid) return;
+		ownerLid = lid;
+		const digits = numberFromJid(lid);
+		if (digits && !config.ownerLids.includes(digits)) config.ownerLids.push(digits);
+		log.info(`[cmd] owner LID from the volume: ${lid}`);
+	} catch (error) {
+		if (error?.code !== 'ENOENT') log.warn(`[cmd] could not read ${OWNER_LID_FILE}: ${error?.message ?? error}`);
+	}
+}
+
+/** Keeps the owner LID for the next restart. */
+async function saveOwnerLid(lid) {
+	if (!lid) return;
+	try {
+		await mkdir(path.dirname(OWNER_LID_FILE), { recursive: true });
+		await writeFile(OWNER_LID_FILE, `${JSON.stringify({ lid, at: new Date().toISOString() }, null, 2)}\n`, 'utf8');
+	} catch (error) {
+		log.warn(`[cmd] could not save the owner LID: ${error?.message ?? error}`);
+	}
+}
+
 async function pnForLid(lid) {
 	try {
 		return await session?.sock?.signalRepository?.lidMapping?.getPNForLID(lid);
@@ -215,6 +245,7 @@ async function resolveOwnerLid(sock) {
 			if (lid) {
 				ownerLid = lid;
 				log.info(`[cmd] owner ${config.ownerNumber} is ${lid}`);
+				await saveOwnerLid(lid);
 				return;
 			}
 			log.warn(`[cmd] WhatsApp did not return an owner LID (attempt ${attempt} of 3)`);
@@ -255,6 +286,7 @@ async function isAllowed(message) {
 		if (pn && config.ownerNumbers.includes(numberFromJid(pn))) {
 			ownerLid = jid;
 			log.info(`[cmd] owner LID learned from a message: ${jid}`);
+			void saveOwnerLid(jid);
 			return true;
 		}
 	}
@@ -1897,6 +1929,7 @@ async function requestPairingCode(sock) {
 }
 
 async function start() {
+	if (!ownerLid) await loadOwnerLid();
 	const { state, saveCreds } = await useMultiFileAuthState(config.authDir);
 	const sock = makeWASocket({
 		auth: state,
@@ -1908,7 +1941,6 @@ async function start() {
 
 	sock.ev.on('creds.update', saveCreds);
 	sock.ev.on('messages.upsert', async ({ messages, type }) => {
-		if (config.helperMode) return;
 		if (type !== 'notify') return;
 		for (const message of messages) {
 			try {
@@ -1920,7 +1952,6 @@ async function start() {
 	});
 
 	sock.ev.on('group-participants.update', async (update) => {
-		if (config.helperMode) return;
 		const groupJid = update?.id;
 		const action = update?.action;
 		// Someone the owner kicked coming back by any invite link is removed again.
@@ -1964,13 +1995,11 @@ async function start() {
 		if (connection === 'open') {
 			log.info(`[wa] connected as ${sock.user?.id ?? 'unknown'}`);
 			log.info(`[cmd] ${config.ownerNumbers.length} owner number(s) and ${config.ownerLids.length} owner LID(s) loaded`);
-			log.info(`[mode] ${config.helperMode ? 'HELPER_MODE on: this instance stays silent (no replies, no reactions, no deletions, no calls) and only serves the internal API' : 'main mode: this instance answers commands'}`);
 			void resolveOwnerLid(sock);
-			if (!config.helperMode && !session.calls) {
+			if (!session.calls) {
 				session.calls = createCallManager(sock);
 				session.calls.on('error', (error) => log.error('[call] manager error:', error?.message ?? error));
 				session.calls.on('incoming', async (offer) => {
-					if (config.helperMode) return;
 					const jids = [offer.caller, offer.from].filter(Boolean);
 					const owner = jids.some((jid) => isOwnerId(jid, ownerLid));
 					const groupJid = offer.groupJid;
@@ -2158,6 +2187,12 @@ function startQrPage() {
 			const state = await ytCheckState();
 			res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
 			res.end(JSON.stringify(state));
+			return;
+		}
+		if ((req.url || '').startsWith(CLEAR_PERMS_PATH)) {
+			const dropped = await perms.clearAll();
+			res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+			res.end(JSON.stringify({ ok: true, dropped, groups: perms.groupCount() }));
 			return;
 		}
 		if ((req.url || '').startsWith(SEARCH_CHECK_PATH)) {
