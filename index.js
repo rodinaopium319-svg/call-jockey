@@ -1585,7 +1585,30 @@ async function rejoinCall(chatJid) {
  */
 const lastLinks = new Map();
 
+/**
+ * A private chat gets a ring, not a link: the owner asked for a call with the bot, and a link in a
+ * one-to-one chat is a detour. The bot only rings when he asks, never on its own.
+ */
+async function ringOwner({ chatJid }) {
+	const manager = session?.calls;
+	if (!manager?.place) {
+		log.warn('[call] this build cannot ring anyone');
+		await session?.sock?.sendMessage(chatJid, { text: 'مش قادر أرن دلوقتي.' }).catch(() => {});
+		return;
+	}
+	log.info(`[call] ringing the owner in the private chat ${chatJid}`);
+	try {
+		const call = await manager.place(callJid());
+		session.dj?.adopt(call, { kind: 'direct', jid: callJid() });
+		logMemory('call-start');
+	} catch (error) {
+		log.warn(`[call] could not ring the owner: ${error?.message ?? error}`);
+		await session?.sock?.sendMessage(chatJid, { text: `مقدرتش أرن: ${error?.message ?? error}` }).catch(() => {});
+	}
+}
+
 async function runLinkCommand({ chatJid, command }) {
+	if (!isGroupJid(chatJid)) return ringOwner({ chatJid });
 	const manager = session?.calls;
 	const sock = session?.sock;
 	if (!manager?.createCallLink || !manager?.joinCallLink || !sock) {
