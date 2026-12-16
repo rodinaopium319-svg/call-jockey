@@ -1597,13 +1597,15 @@ async function runLinkCommand({ chatJid, command }) {
 	}
 
 	try {
-		await call.setApprovalRequired?.(false);
+		if (typeof call.setApprovalRequired !== 'function') throw new Error('this build has no setApprovalRequired');
+		await call.setApprovalRequired(false);
+		log.info('[call] waiting room is off on this link: anyone who taps it joins without approval');
 	} catch (error) {
-		log.warn('[call] could not switch the waiting room off:', error?.message ?? error);
+		log.warn(`[call] could not switch the waiting room off: ${error?.message ?? error}`);
 	}
 	call.on?.('waitingRoom', async (room) => {
 		const waiting = room?.users ?? room?.participants ?? [];
-		log.info(`[call] waiting room: ${waiting.length} waiting`);
+		log.info(`[call] waiting room: ${waiting.length} waiting (admin: ${room?.isAdmin ?? 'unknown'})`);
 		for (const entry of waiting) {
 			const jid = typeof entry === 'string' ? entry : entry?.jid;
 			if (!jid) continue;
