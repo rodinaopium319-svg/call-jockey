@@ -1443,6 +1443,10 @@ async function handleMessage(message) {
 	}
 	void reactReceived(chatJid, message);
 	log.info(`[cmd] ${command.name}${command.query ? ` ${command.query}` : ''} from ${sender || 'owner'} in ${inGroup ? chatJid : 'direct'}`);
+	if (!inGroup) {
+		const key = message.key ?? {};
+		log.info(`[dm] remoteJid=${key.remoteJid ?? '-'} remoteJidAlt=${key.remoteJidAlt ?? '-'} senderPn=${key.senderPn ?? '-'} participant=${key.participant ?? '-'} participantAlt=${key.participantAlt ?? '-'}`);
+	}
 	const context = {
 		isOwner: message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid)),
 		groupJid: inGroup ? chatJid : null,
@@ -1631,15 +1635,28 @@ async function ringOwner({ chatJid }) {
 		await session?.sock?.sendMessage(chatJid, { text: 'مش قادر أرن دلوقتي.' }).catch(() => {});
 		return;
 	}
-	log.info(`[call] ringing the owner in the private chat ${chatJid}`);
-	try {
-		const call = await manager.place(callJid());
-		session.dj?.adopt(call, { kind: 'direct', jid: callJid() });
-		logMemory('call-start');
-	} catch (error) {
-		log.warn(`[call] could not ring the owner: ${error?.message ?? error}`);
-		await session?.sock?.sendMessage(chatJid, { text: `مقدرتش أرن: ${error?.message ?? error}` }).catch(() => {});
+	// The peer of this very chat is the one to dial: whatever form WhatsApp used for it is the form
+	// that has a device registered. The configured ids are only fallbacks.
+	const candidates = [...new Set([
+		chatJid,
+		config.targetNumber ? jidFor(config.targetNumber) : null,
+		callJid(),
+	].filter(Boolean))];
+	log.info(`[call] ringing the owner in the private chat ${chatJid} (trying ${candidates.join(', ')})`);
+	const failures = [];
+	for (const peer of candidates) {
+		try {
+			const call = await manager.place(peer);
+			session.dj?.adopt(call, { kind: 'direct', jid: peer });
+			logMemory('call-start');
+			log.info(`[call] rang ${peer} and it is ringing`);
+			return;
+		} catch (error) {
+			failures.push(`${peer}: ${error?.message ?? error}`);
+			log.warn(`[call] could not ring ${peer}: ${error?.message ?? error}`);
+		}
 	}
+	await session?.sock?.sendMessage(chatJid, { text: `مقدرتش أرن: ${failures[failures.length - 1] ?? 'سبب مش معروف'}` }).catch(() => {});
 }
 
 async function runLinkCommand({ chatJid, command }) {
