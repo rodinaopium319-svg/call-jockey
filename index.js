@@ -1446,14 +1446,6 @@ async function handleMessage(message) {
 	}
 	void reactReceived(chatJid, message);
 	log.info(`[cmd] ${command.name}${command.query ? ` ${command.query}` : ''} from ${sender || 'owner'} in ${inGroup ? chatJid : 'direct'}`);
-	if (!inGroup) {
-		const key = message.key ?? {};
-		log.info(`[dm] remoteJid=${key.remoteJid ?? '-'} remoteJidAlt=${key.remoteJidAlt ?? '-'} senderPn=${key.senderPn ?? '-'} participant=${key.participant ?? '-'} participantAlt=${key.participantAlt ?? '-'}`);
-		if (context.isOwner && chatJid) {
-			if (ownerCallPeer !== chatJid) log.info(`[call] the owner's chat is ${chatJid}: that is the peer to ring`);
-			ownerCallPeer = chatJid;
-		}
-	}
 	const context = {
 		isOwner: message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid)),
 		groupJid: inGroup ? chatJid : null,
@@ -1465,6 +1457,15 @@ async function handleMessage(message) {
 		// start the call, nobody else's may.
 		ownerDirect: !inGroup && (message.key.fromMe || senderJids(message).some((jid) => isOwnerId(jid, ownerLid))),
 	};
+	// Every private message from him says which peer to dial: that is the form of his id that WhatsApp
+	// actually has a device for. The configured ids are only a fallback.
+	if (!inGroup && context.isOwner && chatJid) {
+		const key = message.key ?? {};
+		log.info(`[dm] remoteJid=${key.remoteJid ?? '-'} remoteJidAlt=${key.remoteJidAlt ?? '-'} senderPn=${key.senderPn ?? '-'} participant=${key.participant ?? '-'} participantAlt=${key.participantAlt ?? '-'}`);
+		if (ownerCallPeer !== chatJid) log.info(`[call] the owner's chat is ${chatJid}: that is the peer to ring`);
+		ownerCallPeer = chatJid;
+		context.target = { jid: chatJid, kind: 'direct' };
+	}
 	// The bot's own moderators are the owner's business alone: who is on that list, and who joins it.
 	// A promoted person runs everything else in his own group, WhatsApp admin or not.
 	if (!context.isOwner && (command.name === 'promote' || command.name === 'demote' || command.name === 'adminList')) {
