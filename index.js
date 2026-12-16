@@ -1850,6 +1850,7 @@ async function start() {
 
 	sock.ev.on('creds.update', saveCreds);
 	sock.ev.on('messages.upsert', async ({ messages, type }) => {
+		if (config.helperMode) return;
 		if (type !== 'notify') return;
 		for (const message of messages) {
 			try {
@@ -1861,6 +1862,7 @@ async function start() {
 	});
 
 	sock.ev.on('group-participants.update', async (update) => {
+		if (config.helperMode) return;
 		const groupJid = update?.id;
 		const action = update?.action;
 		// Someone the owner kicked coming back by any invite link is removed again.
@@ -1904,11 +1906,13 @@ async function start() {
 		if (connection === 'open') {
 			log.info(`[wa] connected as ${sock.user?.id ?? 'unknown'}`);
 			log.info(`[cmd] ${config.ownerNumbers.length} owner number(s) and ${config.ownerLids.length} owner LID(s) loaded`);
+			log.info(`[mode] ${config.helperMode ? 'HELPER_MODE on: this instance stays silent (no replies, no reactions, no deletions, no calls) and only serves the internal API' : 'main mode: this instance answers commands'}`);
 			void resolveOwnerLid(sock);
-			if (!session.calls) {
+			if (!config.helperMode && !session.calls) {
 				session.calls = createCallManager(sock);
 				session.calls.on('error', (error) => log.error('[call] manager error:', error?.message ?? error));
 				session.calls.on('incoming', async (offer) => {
+					if (config.helperMode) return;
 					const jids = [offer.caller, offer.from].filter(Boolean);
 					const owner = jids.some((jid) => isOwnerId(jid, ownerLid));
 					const groupJid = offer.groupJid;

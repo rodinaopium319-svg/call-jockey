@@ -64,6 +64,17 @@ export const config = {
 	adminsCanCommand: bool(process.env.ADMINS_CAN_COMMAND, false),
 	/** How long to wait for a group call to become active. */
 	groupActiveTimeoutMs: Number(process.env.GROUP_ACTIVE_TIMEOUT_MS || 120_000),
+	/**
+	 * Helper mode: this instance stays silent. It answers no command, reacts to nothing, deletes
+	 * nothing, refuses calls, and only runs the internal API work the main instance asks for. Two
+	 * devices on one number otherwise both answer every message.
+	 */
+	helperMode: bool(process.env.HELPER_MODE, false),
+	/**
+	 * Dial by itself when a song is requested and no call is up. Off: the bot only reaches a call
+	 * someone else started (it answered) or one the owner asked for with «لينك».
+	 */
+	autoDialOnPlay: bool(process.env.AUTO_DIAL_ON_PLAY, false),
 	/** Reply to commands in the chat. */
 	replyInChat: bool(process.env.REPLY_IN_CHAT, true),
 };

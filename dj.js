@@ -2,7 +2,7 @@ import { AudioPlayerStatus, CallStatus, StreamType, createAudioPlayer, createAud
 import { transcode } from './audio.js';
 import { logMemory } from './memory.js';
 import { log } from './logger.js';
-import { callJid } from './config.js';
+import { callJid, config } from './config.js';
 import { trackLabel } from './queue.js';
 import { openYtAudio } from './yt.js';
 
@@ -79,6 +79,19 @@ export class DJ {
 				this.notify(`مش عارف أشغّل ده: ${error?.message ?? error}`);
 				throw error;
 			}
+		}
+		const live = this.call && this.call.status !== CallStatus.Ended;
+		if (!live && !this.answered && !config.autoDialOnPlay) {
+			// Nobody asked for a call: a song on its own never dials anyone. The owner asks for a
+			// link, or rings the bot, and the music goes into that call.
+			for (const track of list) {
+				if (track?.stream) {
+					track.stream.destroy();
+					track.stream = null;
+				}
+			}
+			this.notify('مفيش مكالمة شغالة دلوقتي. اكتب «لينك» وأنا أبعتلك رابط تدخل بيه، أو اتصل عليّ وأنا أرد.');
+			return 0;
 		}
 		this.queue.add(list);
 		try {
