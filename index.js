@@ -1501,9 +1501,12 @@ async function handleMessage(message) {
 		return;
 	}
 	if (inGroup && (command.name === 'play' || command.name === 'yt')) {
-		// A group call that is already open can be joined; only if that fails do we ring the group.
-		const joined = await joinOpenGroupCall(chatJid);
-		if (!joined) log.info('[call] no open group call to join, falling back to ringing the group');
+		// A group call that is already open can be joined, and so can the link this chat already has.
+		const live = session?.dj?.hasLiveCall?.() ?? false;
+		if (!live) {
+			const joined = await rejoinCall(chatJid);
+			if (!joined) log.info('[call] no open group call and no link to go back to');
+		}
 	}
 	const reply = await runCommand({ command, dj: session.dj, mediaDir: config.mediaDir, prefix: config.prefix, context });
 	if (!config.replyInChat || !reply) return;
@@ -1552,12 +1555,36 @@ async function joinOpenGroupCall(groupJid) {
 }
 
 /**
+ * Gets back into the call this chat already has, after a restart or a dropped call object: first the
+ * open group call, then the last link the bot itself posted here.
+ */
+async function rejoinCall(chatJid) {
+	if (!isGroupJid(chatJid)) return null;
+	const joined = await joinOpenGroupCall(chatJid);
+	if (joined) return joined;
+	const last = lastLinks.get(chatJid);
+	if (!last || Date.now() - last.at > 6 * 60 * 60_000) return null;
+	if (typeof session?.calls?.joinCallLink !== 'function') return null;
+	try {
+		const call = await session.calls.joinCallLink(last.url);
+		session.dj?.adopt(call, { kind: 'group', jid: chatJid });
+		log.info(`[call] went back into the link it made earlier in ${chatJid}`);
+		return call;
+	} catch (error) {
+		log.warn(`[call] could not go back into the old link: ${error?.message ?? error}`);
+		return null;
+	}
+}
+
+/**
  * Starts a call link, posts it in the chat, and joins it.
  *
  * This is the documented group path: WhatsApp refuses a group offer from this account (error 427)
  * and never registers a voice-chat notice as an offer, but a call link works and anyone who taps it
  * joins the same call.
  */
+const lastLinks = new Map();
+
 async function runLinkCommand({ chatJid, command }) {
 	const manager = session?.calls;
 	const sock = session?.sock;
@@ -1570,6 +1597,7 @@ async function runLinkCommand({ chatJid, command }) {
 	let link;
 	try {
 		link = await manager.createCallLink('audio');
+		lastLinks.set(chatJid, { url: link.url, at: Date.now() });
 		log.info(`[call] created a call link ${link?.url ?? ''}`);
 	} catch (error) {
 		log.error('[call] could not create a call link:', error?.message ?? error);

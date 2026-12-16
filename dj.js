@@ -90,7 +90,11 @@ export class DJ {
 					track.stream = null;
 				}
 			}
-			this.notify('مفيش مكالمة شغالة دلوقتي. اكتب «لينك» وأنا أبعتلك رابط تدخل بيه، أو اتصل عليّ وأنا أرد.');
+			// Once every two minutes: repeating it on every command is noise while he sorts the call out.
+			if (Date.now() - (this.lastNoCallAt ?? 0) > 120_000) {
+				this.lastNoCallAt = Date.now();
+				this.notify('مفيش مكالمة شغالة دلوقتي. اكتب «لينك» وأنا أبعتلك رابط تدخل بيه، أو اتصل عليّ وأنا أرد.');
+			}
 			return 0;
 		}
 		this.queue.add(list);
@@ -108,6 +112,11 @@ export class DJ {
 		}
 		if (this.player.state.status === AudioPlayerStatus.Idle) void this.advance();
 		return this.queue.length;
+	}
+
+	/** True when there is a call this instance is attached to right now. */
+	hasLiveCall() {
+		return Boolean(this.call && this.call.status !== CallStatus.Ended);
 	}
 
 	async ensureCall() {
